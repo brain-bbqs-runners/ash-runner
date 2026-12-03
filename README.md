@@ -1,11 +1,11 @@
-# Data Ingest (Runner)
+# ASH Runner
 
-Self-hosted runner for the BBQS [Data Ingest Task Force](https://github.com/brain-bbqs/data-ingest-task-force). Each run checks out that repository and runs its `dispatch/dispatch.py`, which downloads each lab's incoming dandiset, converts new sessions and uploads the standardized output.
+Self-hosted runner for BBQS [ASH (Automated Standardization Helper)](https://github.com/brain-bbqs/bbqs-ash). Each run checks out that repository and runs its `dispatch/dispatch.py`, which downloads each lab's incoming dandiset, converts new sessions and uploads the standardized output.
 
 ## Workflows
 
 - **Scheduled Ingest** (`scheduled_ingest.yml`) runs daily on its cron.
-- **Manual Ingest** (`manual_ingest.yml`) runs from the Actions tab. Its inputs are `dry_run`, `only` (a lab, or `<lab>/<project>`) and `task_force_ref` (a branch, tag or SHA of the task-force repo, `main` by default).
+- **Manual Ingest** (`manual_ingest.yml`) runs from the Actions tab. Its inputs are `dry_run`, `only` (a lab, or `<lab>/<project>`) and `ash_ref` (a branch, tag or SHA of the ASH repo, `main` by default).
 - **Rebuild Runner Tools** (`rebuild_tools.yml`) reinstalls the runner's tools.
 - **Runner Watchdog** (`runner_watchdog.yml`) emails when the runner goes offline or comes back.
 
@@ -17,7 +17,7 @@ On a Linux host, as the account that will run the jobs, download the runner from
 
 ```bash
 sudo ./bin/installdependencies.sh
-./config.sh --url https://github.com/brain-bbqs-runners/data-ingest-runner \
+./config.sh --url https://github.com/brain-bbqs-runners/ash-runner \
     --token <REGISTRATION_TOKEN> --name <runner-name> --labels ember,ingest
 ./run.sh
 ```
@@ -35,7 +35,7 @@ Repository secrets:
 | `MAIL_USERNAME`, `MAIL_PASSWORD` | Gmail address and app password for the notification emails |
 | `RUNNER_STATUS_TOKEN` | Fine-grained token for this repository, Administration read and Variables read and write, used by the watchdog |
 
-Optional repository variables are `TASK_FORCE_REF` (a standing override of the task-force ref), `DISK_ALERT_PERCENT` (the disk-usage alert threshold, 50 by default), and `REGISTRY_PATH` and `SESSIONS_PATH` (absolute paths on the runner to a `projects.json` and `sessions.json` that replace the task-force repository's copies).
+Optional repository variables are `ASH_REF` (a standing override of the ASH ref), `DISK_ALERT_PERCENT` (the disk-usage alert threshold, 50 by default), and `REGISTRY_PATH` and `SESSIONS_PATH` (absolute paths on the runner to a `projects.json` and `sessions.json` that replace the ASH repository's copies).
 
 ## Why doesn't this repository allow pull requests from external forks?
 

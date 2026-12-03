@@ -83,11 +83,11 @@ jobs:
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
           subject: >-
-            ${{ needs.Check.outputs.state == 'online' && 'Runner Back Online: Data Ingest Runner'
-            || needs.Check.outputs.state == 'offline' && 'Runner Offline: Data Ingest Runner'
-            || 'Runner Watchdog Not Configured: Data Ingest Runner' }}
+            ${{ needs.Check.outputs.state == 'online' && 'Runner Back Online: ASH Runner'
+            || needs.Check.outputs.state == 'offline' && 'Runner Offline: ASH Runner'
+            || 'Runner Watchdog Not Configured: ASH Runner' }}
           to: cody.c.baker.phd@gmail.com
-          from: Data Ingest Runner <data-ingest-runner@users.noreply.github.com>
+          from: ASH Runner <ash-runner@users.noreply.github.com>
           body: >-
             ${{ needs.Check.outputs.summary }}.
             ${{ needs.Check.outputs.state == 'online' && 'Queued ingest runs will now start.'

@@ -16,8 +16,8 @@ on:
         description: "Restrict to one project: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
         required: false
         default: ""
-      task_force_ref:
-        description: "data-ingest-task-force branch/tag/SHA to check out for this run (blank = TASK_FORCE_REF variable, or 'main' if that's also unset)"
+      ash_ref:
+        description: "bbqs-ash branch/tag/SHA to check out for this run (blank = ASH_REF variable, or 'main' if that's also unset)"
         required: false
         default: ""
 
@@ -34,7 +34,7 @@ jobs:
     with:
       dry_run: ${{ inputs.dry_run }}
       only: ${{ inputs.only }}
-      task_force_ref: ${{ inputs.task_force_ref }}
+      ash_ref: ${{ inputs.ash_ref }}
     secrets:
       EMBER_DANDI_API_KEY: ${{ secrets.EMBER_DANDI_API_KEY }}
       TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
