@@ -5,7 +5,7 @@ permissions:
 
 on:
   schedule:
-    - cron: "0 0 * * *"
+    - cron: "0 17 * * *" # 12:00 EST, 13:00 during daylight time (cron is UTC)
 
 # Literal group name, shared with Manual Ingest: github.workflow differs
 # between the two entry points, so a constant is what keeps a manual run

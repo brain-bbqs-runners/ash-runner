@@ -9,7 +9,7 @@ Self-hosted runner for BBQS [ASH (Automated Standardization Helper)](https://git
 - **Rebuild Runner Tools** (`rebuild_tools.yml`) reinstalls the runner's tools.
 - **Runner Watchdog** (`runner_watchdog.yml`) emails when the runner goes offline or comes back.
 
-The ingest job itself lives in the reusable `ingest.yml`. The ingest and rebuild workflows share one `concurrency` group, so they never overlap. A failed or cancelled ingest run sends an email.
+The ingest job itself lives in the reusable `ingest.yml`. The ingest and rebuild workflows share one `concurrency` group, so they never overlap. A failed or cancelled ingest run sends an email. Each real run also records the work drive's usage, tagged with the runner's name, on the tracking repository's `disk-usage` branch. Its chart draws one line per runner, so swapping hosts does not look like lost data, and the disk alert only looks at the runner that just ran.
 
 ## Runner setup
 

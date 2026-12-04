@@ -8,10 +8,16 @@ with a single parentless commit holding just those two files. The workflow
 force-pushes that branch, so it never accumulates history. The CSV is the
 history. The README on the dataset's main branch embeds the chart by URL.
 
-Inside a GitHub Actions step it also sets the outputs `percent` (used, as a
-bare number) and `summary` (one line for notifications).
+Each row records the runner it came from (`RUNNER_NAME`, which GitHub sets in
+the job environment), since every runner host has its own drive. The chart
+draws one line per runner and drive, and its headline shows only the runner
+that just measured, so swapping hosts never reads as lost data.
 
-    update_disk_usage.py TRACKING_DIR WORK_DIR [--threshold PERCENT]
+Inside a GitHub Actions step it also sets the outputs `percent` (used, as a
+bare number) and `summary` (one line for notifications). Both describe this
+run's measurement, so alerts only ever look at the current runner.
+
+    update_disk_usage.py TRACKING_DIR WORK_DIR [--threshold PERCENT] [--runner NAME]
 
 Standard library only, since it runs on the runner host's own python3.
 """
@@ -23,6 +29,8 @@ import csv
 import io
 import math
 import os
+import re
+import socket
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +48,7 @@ LEGACY_PATHS = (
 )
 FIELDS = (
     "timestamp_utc",
+    "runner",
     "filesystem",
     "mount",
     "size_bytes",
@@ -48,8 +57,21 @@ FIELDS = (
     "use_percent",
 )
 START, END = "<!-- runner-disk-usage:start -->", "<!-- runner-disk-usage:end -->"
+# Rows written before the runner column existed all came from one of these.
+LEGACY_RUNNERS = {"sdz/ember": "upenn"}
 
-WIDTH, HEIGHT = 720, 290
+WIDTH, HEIGHT = 720, 318
+LEGEND_TOP = 270
+# Categorical slots in fixed order (light, dark). Series take them by first
+# appearance in the CSV, so a runner keeps its color as history grows.
+SERIES_COLORS = (
+    ("#257de0", "#338ced"),
+    ("#f47230", "#e76624"),
+    ("#00b894", "#00a888"),
+    ("#f2a600", "#d28e05"),
+    ("#ee7fac", "#e24d8b"),
+    ("#008a17", "#0aac23"),
+)
 PLOT_LEFT, PLOT_RIGHT, PLOT_TOP, PLOT_BOTTOM = 56, 690, 136, 232
 
 
@@ -70,7 +92,7 @@ def human(n: int, /) -> str:
     return text
 
 
-def measure(work_dir: Path, /) -> dict[str, str]:
+def measure(*, work_dir: Path, runner: str) -> dict[str, str]:
     output = subprocess.run(
         ["df", "-B1", "--output=source,size,used,avail,pcent,target", str(work_dir)],
         capture_output=True,
@@ -82,6 +104,7 @@ def measure(work_dir: Path, /) -> dict[str, str]:
     )
     row = {
         "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "runner": runner,
         "filesystem": source,
         "mount": mount,
         "size_bytes": size,
@@ -129,16 +152,35 @@ def previous_csv(tracking: Path, /) -> str:
     return ""
 
 
+def legacy_runner(*, row: dict[str, str], current: dict[str, str]) -> str:
+    """A runner name for a row written before the runner column existed."""
+    if row["filesystem"] in LEGACY_RUNNERS:
+        return LEGACY_RUNNERS[row["filesystem"]]
+    # The same drive as this run's, so most likely the same host.
+    if (row["filesystem"], row["mount"]) == (current["filesystem"], current["mount"]):
+        return current["runner"]
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", row["filesystem"]).strip("-") or "unknown"
+    return name
+
+
 def append_row(
     previous: str, /, *, row: dict[str, str]
 ) -> tuple[str, list[dict[str, str]]]:
     rows = list(csv.DictReader(io.StringIO(previous))) if previous else []
+    for old in rows:
+        if not old.get("runner"):
+            old["runner"] = legacy_runner(row=old, current=row)
     rows.append(row)
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=FIELDS, lineterminator="\n")
     writer.writeheader()
     writer.writerows(rows)
     return buffer.getvalue(), rows
+
+
+def series_key(row: dict[str, str], /) -> tuple[str, str, str]:
+    key = (row["runner"], row["filesystem"], row["mount"])
+    return key
 
 
 def render_svg(*, rows: list[dict[str, str]], threshold: int) -> str:
@@ -153,7 +195,6 @@ def render_svg(*, rows: list[dict[str, str]], threshold: int) -> str:
         )
         for r in rows
     ]
-    values = [int(r["use_percent"]) for r in rows]
 
     span = (times[-1] - times[0]).total_seconds() or 1.0
 
@@ -166,14 +207,66 @@ def render_svg(*, rows: list[dict[str, str]], threshold: int) -> str:
         position = PLOT_BOTTOM - v / 100 * (PLOT_BOTTOM - PLOT_TOP)
         return position
 
-    points = " ".join(f"{x(t):.1f},{y(v):.1f}" for t, v in zip(times, values))
+    series: dict[tuple[str, str, str], list[tuple[datetime, dict[str, str]]]] = {}
+    for t, r in zip(times, rows):
+        series.setdefault(series_key(r), []).append((t, r))
+    keys = list(series)
+    current = series_key(latest)
+    runners = [key[0] for key in keys]
+
+    def slot(index: int, /) -> int:
+        # Past the palette, series fold into one neutral "other" color rather
+        # than cycling hues.
+        number = index + 1 if index < len(SERIES_COLORS) else 0
+        return number
+
+    light_vars = " ".join(
+        f"--series-{i + 1}: {light};" for i, (light, _) in enumerate(SERIES_COLORS)
+    )
+    dark_vars = " ".join(
+        f"--series-{i + 1}: {dark};" for i, (_, dark) in enumerate(SERIES_COLORS)
+    )
+    marks = []
+    legend = []
+    legend_x = 24.0
+    legend_y = LEGEND_TOP
+    for index, key in enumerate(keys):
+        points = series[key]
+        n = slot(index)
+        line = " ".join(f"{x(t):.1f},{y(int(r['use_percent'])):.1f}" for t, r in points)
+        if len(points) > 1:
+            marks.append(f'<polyline class="series s{n}" points="{line}"/>')
+        last_t, last_r = points[-1]
+        radius = 4 if key == current else 3
+        marks.append(
+            f'<circle class="dot d{n}" cx="{x(last_t):.1f}" cy="{y(int(last_r["use_percent"])):.1f}" r="{radius}"/>'
+        )
+        series_runner, _filesystem, mount = key
+        name = (
+            series_runner
+            if runners.count(series_runner) == 1
+            else f"{series_runner} · {mount}"
+        )
+        label = f"{name} ({human(int(last_r['size_bytes']))})"
+        if key == current:
+            label += " · current"
+        width = 22 + 6.6 * len(label) + 18
+        if legend_x + width > WIDTH - 24 and legend_x > 24:
+            legend_x, legend_y = 24.0, legend_y + 18
+        marks_y = legend_y - 4
+        legend.append(
+            f'<line class="series s{n}" x1="{legend_x:.1f}" x2="{legend_x + 14:.1f}" y1="{marks_y}" y2="{marks_y}"/>'
+            f'<text x="{legend_x + 20:.1f}" y="{legend_y}">{escape(label)}</text>'
+        )
+        legend_x += width
+    height = max(HEIGHT, int(legend_y) + 30)
+
     over = percent >= threshold
     status = (
         f'<text class="critical" x="{WIDTH - 24}" y="44" text-anchor="end">⚠ At or above the {threshold}% alert threshold</text>'
         if over
         else ""
     )
-    last_x, last_y = x(times[-1]), y(values[-1])
     gridlines = "".join(
         f'<line class="grid" x1="{PLOT_LEFT}" x2="{PLOT_RIGHT}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>'
         f'<text class="tick" x="{PLOT_LEFT - 8}" y="{y(v) + 4:.1f}" text-anchor="end">{v}%</text>'
@@ -185,16 +278,21 @@ def render_svg(*, rows: list[dict[str, str]], threshold: int) -> str:
     x_labels = f'<text class="tick" x="{PLOT_RIGHT}" y="{PLOT_BOTTOM + 18}" text-anchor="end">{last_label}</text>'
     if len(times) > 1 and first_label != last_label:
         x_labels += f'<text class="tick" x="{PLOT_LEFT}" y="{PLOT_BOTTOM + 18}">{first_label}</text>'
+    runner = escape(latest["runner"])
     mount = escape(latest["mount"])
     updated = times[-1].strftime("%Y-%m-%d %H:%M UTC")
+    series_css = "\n".join(
+        f"  .s{i} {{ stroke: var(--series-{i}); }} .d{i} {{ fill: var(--series-{i}); }}"
+        for i in range(len(SERIES_COLORS) + 1)
+    )
 
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}" role="img" aria-labelledby="title desc">
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}" role="img" aria-labelledby="title desc">
 <title id="title">Runner disk usage</title>
-<desc id="desc">{percent}% used: {human(used)} of {human(size)}, {human(avail)} free on {mount}. Updated {updated}.</desc>
+<desc id="desc">Runner {runner}: {percent}% used, {human(used)} of {human(size)}, {human(avail)} free on {mount}. Updated {updated}. One line per runner and drive.</desc>
 <style>
-  svg {{ --surface: #fcfcfb; --text-primary: #0b0b0b; --text-secondary: #52514e; --grid: #e2e1dc; --series: #2a78d6; --critical: #d03b3b; }}
+  svg {{ --surface: #fcfcfb; --text-primary: #0b0b0b; --text-secondary: #52514e; --grid: #e2e1dc; --critical: #d03b3b; --series-0: #8a8984; {light_vars} }}
   @media (prefers-color-scheme: dark) {{
-    svg {{ --surface: #1a1a19; --text-primary: #ffffff; --text-secondary: #c3c2b7; --grid: #383835; --series: #3987e5; --critical: #e66767; }}
+    svg {{ --surface: #1a1a19; --text-primary: #ffffff; --text-secondary: #c3c2b7; --grid: #383835; --critical: #e66767; --series-0: #8a8984; {dark_vars} }}
   }}
   text {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--text-secondary); font-size: 12px; }}
   .surface {{ fill: var(--surface); }}
@@ -204,24 +302,25 @@ def render_svg(*, rows: list[dict[str, str]], threshold: int) -> str:
   .tick {{ font-size: 11px; font-variant-numeric: tabular-nums; }}
   .grid {{ stroke: var(--grid); stroke-width: 1; }}
   .threshold {{ stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 4 4; }}
-  .series {{ fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }}
-  .dot {{ fill: var(--series); stroke: var(--surface); stroke-width: 2; }}
+  .series {{ fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }}
+  .dot {{ stroke: var(--surface); stroke-width: 2; }}
+{series_css}
   .critical {{ fill: var(--critical); font-size: 13px; font-weight: 600; }}
 </style>
-<rect class="surface" width="{WIDTH}" height="{HEIGHT}" rx="8"/>
-<text class="label" x="24" y="28">Runner work drive · {mount}</text>
+<rect class="surface" width="{WIDTH}" height="{height}" rx="8"/>
+<text class="label" x="24" y="28">Runner work drive · {runner} · {mount}</text>
 {status}
 <text class="hero" x="24" y="74">{percent}% used</text>
 <text class="detail" x="24" y="98">{human(used)} of {human(size)} used · {human(avail)} free</text>
-<text class="label" x="24" y="124">Use over time</text>
+<text class="label" x="24" y="124">Use over time, per runner</text>
 {gridlines}
 <line class="threshold" x1="{PLOT_LEFT}" x2="{PLOT_RIGHT}" y1="{y(threshold):.1f}" y2="{y(threshold):.1f}"/>
 <text class="tick" x="{PLOT_LEFT - 8}" y="{y(threshold) + 4:.1f}" text-anchor="end">{threshold}%</text>
 <text class="tick" x="{PLOT_LEFT + 6}" y="{y(threshold) - 6:.1f}">alert threshold</text>
-{f'<polyline class="series" points="{points}"/>' if len(values) > 1 else ""}
-<circle class="dot" cx="{last_x:.1f}" cy="{last_y:.1f}" r="4"/>
+{"".join(marks)}
 {x_labels}
-<text x="24" y="{HEIGHT - 12}">Updated {updated}</text>
+{"".join(legend)}
+<text x="24" y="{height - 12}">Updated {updated}</text>
 </svg>
 """
     return svg
@@ -280,9 +379,14 @@ def main() -> int:
         default=50,
         help="Alert threshold drawn on the chart, in percent.",
     )
+    parser.add_argument(
+        "--runner",
+        default=os.environ.get("RUNNER_NAME") or socket.gethostname(),
+        help="Name of the runner measuring, $RUNNER_NAME by default.",
+    )
     args = parser.parse_args()
 
-    row = measure(args.work)
+    row = measure(work_dir=args.work, runner=args.runner)
     text, rows = append_row(previous_csv(args.tracking), row=row)
     svg = render_svg(rows=rows, threshold=args.threshold)
     replace_branch(
@@ -293,7 +397,7 @@ def main() -> int:
     remove_legacy_files(args.tracking)
 
     percent = row["use_percent"]
-    summary = f"{human(int(row['used_bytes']))} of {human(int(row['size_bytes']))} used ({percent}%), {human(int(row['avail_bytes']))} free on {row['mount']}"
+    summary = f"{human(int(row['used_bytes']))} of {human(int(row['size_bytes']))} used ({percent}%), {human(int(row['avail_bytes']))} free on {row['mount']} (runner {row['runner']})"
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
             handle.write(f"percent={percent}\nsummary={summary}\n")
