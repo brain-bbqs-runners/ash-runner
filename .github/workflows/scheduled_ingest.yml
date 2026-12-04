@@ -18,7 +18,7 @@ jobs:
   Ingest:
     uses: ./.github/workflows/ingest.yml
     # No inputs: a scheduled run is always a full, non-dry run against
-    # TASK_FORCE_REF (or main). Overrides live on Manual Ingest.
+    # ASH_REF (or main). Overrides live on Manual Ingest.
     secrets:
       EMBER_DANDI_API_KEY: ${{ secrets.EMBER_DANDI_API_KEY }}
       TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
@@ -44,9 +44,9 @@ jobs:
           server_port: 465
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "Disk Usage ${{ needs.Ingest.outputs.disk_percent }}%: Data Ingest Runner"
+          subject: "Disk Usage ${{ needs.Ingest.outputs.disk_percent }}%: ASH Runner"
           to: cody.c.baker.phd@gmail.com
-          from: Data Ingest Runner <data-ingest-runner@users.noreply.github.com>
+          from: ASH Runner <ash-runner@users.noreply.github.com>
           body: >-
             The runner's work drive is at or above the ${{ vars.DISK_ALERT_PERCENT || '50' }}% alert threshold:
             ${{ needs.Ingest.outputs.disk_summary }}.

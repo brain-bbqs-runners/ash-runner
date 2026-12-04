@@ -19,8 +19,8 @@ on:
         description: "Restrict to one project: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
         type: string
         default: ""
-      task_force_ref:
-        description: "data-ingest-task-force branch/tag/SHA to check out for this run (blank = TASK_FORCE_REF variable, or 'main' if that's also unset)"
+      ash_ref:
+        description: "bbqs-ash branch/tag/SHA to check out for this run (blank = ASH_REF variable, or 'main' if that's also unset)"
         type: string
         default: ""
     secrets:
@@ -58,20 +58,20 @@ jobs:
       disk_percent: ${{ steps.disk.outputs.percent }}
       disk_summary: ${{ steps.disk.outputs.summary }}
     steps:
-      - name: Checkout data-ingest-task-force
+      - name: Checkout bbqs-ash
         uses: actions/checkout@v7
         with:
-          repository: brain-bbqs/data-ingest-task-force
+          repository: brain-bbqs/bbqs-ash
           # Caller-supplied ref wins (one-off debugging); falls back to
-          # the TASK_FORCE_REF repo variable (a standing override, e.g. to
+          # the ASH_REF repo variable (a standing override, e.g. to
           # soak-test a branch); falls back to main.
-          ref: ${{ inputs.task_force_ref || vars.TASK_FORCE_REF || 'main' }}
-          path: task-force
+          ref: ${{ inputs.ash_ref || vars.ASH_REF || 'main' }}
+          path: bbqs-ash
 
       # Only for setup-tools.sh. Kept in its own subdirectory: checking out
       # to the workspace root would git-clean the ember-* data folders that
       # live there.
-      - name: Checkout data-ingest-runner scripts
+      - name: Checkout ash-runner scripts
         if: ${{ inputs.dry_run != true }}
         uses: actions/checkout@v7
         with:
@@ -105,7 +105,7 @@ jobs:
             exit 1
           fi
 
-      # Lives outside task-force/, which actions/checkout cleans every run,
+      # Lives outside bbqs-ash/, which actions/checkout cleans every run,
       # so the dataset and its annexed images persist between runs. The
       # ember-tracking name and location are dispatch.py's own default.
       - name: Update tracking dataset
@@ -121,14 +121,13 @@ jobs:
             echo "::warning::ember-tracking had no git-annex set up, so it was re-cloned."
             rm -rf ember-tracking
           fi
-          if [ ! -d ember-tracking ]; then
-            datalad clone "$TRACKING_URL" ember-tracking
-            git -C ember-tracking config user.name "data-ingest-runner"
-            git -C ember-tracking config user.email "data-ingest-runner@users.noreply.github.com"
-            # datalad clone only sets up git-annex when the remote already
-            # has a git-annex branch, which it doesn't until the first push.
-            git -C ember-tracking config --get annex.uuid > /dev/null || git -C ember-tracking annex init "ember runner"
-          fi
+          [ -d ember-tracking ] || datalad clone "$TRACKING_URL" ember-tracking
+          # Set on every run, so a clone made under the runner's earlier name follows it.
+          git -C ember-tracking config user.name "ash-runner"
+          git -C ember-tracking config user.email "ash-runner@users.noreply.github.com"
+          # datalad clone only sets up git-annex when the remote already
+          # has a git-annex branch, which it doesn't until the first push.
+          git -C ember-tracking config --get annex.uuid > /dev/null || git -C ember-tracking annex init "ember runner"
           # The runner commits to records, not main, so main's history holds
           # only the docs. The very first run branches records off main.
           # Fast-forward only, so commits a failed push left here are kept.
@@ -142,7 +141,7 @@ jobs:
           [ -z "$remote_records" ] || git -C ember-tracking merge -q --ff-only "$remote_records"
 
       - name: Run dispatch
-        working-directory: task-force
+        working-directory: bbqs-ash
         env:
           # dispatch.py forwards this (through the environment only, never
           # as a literal value on a command line) into every container it
@@ -230,9 +229,9 @@ jobs:
           password: ${{ secrets.MAIL_PASSWORD }}
           subject: >-
             ${{ needs.Dispatch.result == 'cancelled' && 'Cancelled' || 'CI Failure' }}:
-            Data Ingest Runner ${{ github.workflow }}
+            ASH Runner ${{ github.workflow }}
           to: cody.c.baker.phd@gmail.com
-          from: Data Ingest Runner <data-ingest-runner@users.noreply.github.com>
+          from: ASH Runner <ash-runner@users.noreply.github.com>
           body: >-
             ${{ needs.Dispatch.result == 'cancelled'
             && 'The run was cancelled, either by hand or because no runner picked it up within 24 hours.'
