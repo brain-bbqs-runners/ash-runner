@@ -57,6 +57,13 @@ jobs:
     outputs:
       disk_percent: ${{ steps.disk.outputs.percent }}
       disk_summary: ${{ steps.disk.outputs.summary }}
+    # The host may have no git identity of its own, and datalad clone runs
+    # git annex init (which commits) before any per-repo config can be set.
+    env:
+      GIT_AUTHOR_NAME: ash-runner
+      GIT_AUTHOR_EMAIL: ash-runner@users.noreply.github.com
+      GIT_COMMITTER_NAME: ash-runner
+      GIT_COMMITTER_EMAIL: ash-runner@users.noreply.github.com
     steps:
       - name: Checkout bbqs-ash
         uses: actions/checkout@v7
@@ -126,7 +133,7 @@ jobs:
           git -C ember-tracking config user.name "ash-runner"
           git -C ember-tracking config user.email "ash-runner@users.noreply.github.com"
           # datalad clone only sets up git-annex when the remote already
-          # has a git-annex branch, which it doesn't until the first push.
+          # has a git-annex branch, which a brand-new tracking repo lacks.
           git -C ember-tracking config --get annex.uuid > /dev/null || git -C ember-tracking annex init "ember runner"
           # The runner commits to records, not main, so main's history holds
           # only the docs. The very first run branches records off main.
