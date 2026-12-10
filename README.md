@@ -59,7 +59,7 @@ for n in 1 2 3 4; do
   tar xzf runner.tar.gz && rm runner.tar.gz
   ./config.sh --url https://github.com/brain-bbqs-runners/ash-runner --token "$TOKEN" \
     --name "$NAME-$n" --labels ember,ingest --unattended
-  nohup ./run.sh >> runner.log 2>&1 &
+  nohup "$PWD/run.sh" >> runner.log 2>&1 &
 done
 ```
 
@@ -68,13 +68,13 @@ The runners register with `--labels ember,ingest` and get `self-hosted` on their
 `nohup` keeps them running after logout, but not across a reboot. To start them again after one, add a line per runner with `crontab -e`:
 
 ```
-@reboot cd /vol/storage/ember/ember-pennbrains-1 && ./run.sh >> runner.log 2>&1
-@reboot cd /vol/storage/ember/ember-pennbrains-2 && ./run.sh >> runner.log 2>&1
-@reboot cd /vol/storage/ember/ember-pennbrains-3 && ./run.sh >> runner.log 2>&1
-@reboot cd /vol/storage/ember/ember-pennbrains-4 && ./run.sh >> runner.log 2>&1
+@reboot cd /vol/storage/ember/ember-pennbrains-1 && "$PWD/run.sh" >> runner.log 2>&1
+@reboot cd /vol/storage/ember/ember-pennbrains-2 && "$PWD/run.sh" >> runner.log 2>&1
+@reboot cd /vol/storage/ember/ember-pennbrains-3 && "$PWD/run.sh" >> runner.log 2>&1
+@reboot cd /vol/storage/ember/ember-pennbrains-4 && "$PWD/run.sh" >> runner.log 2>&1
 ```
 
-To stop a runner, end its `run.sh` (`pkill -f /vol/storage/ember/ember-pennbrains-1/` stops that one). Stopping a runner ends the job it is running. Where an admin can set it up, `sudo ./svc.sh install && sudo ./svc.sh start` in each folder runs them as system services instead.
+Each is started by its full path, so `pkill -f /vol/storage/ember/ember-pennbrains-1/` stops that one and its listener. Stopping a runner ends the job it is running. Where an admin can set it up, `sudo ./svc.sh install && sudo ./svc.sh start` in each folder runs them as system services instead.
 
 How many: 4 runners in all is a good start, and 6 the most worth having. There are 13 projects, but most finish in minutes on a day with nothing new, so only the few with real work hold a runner for long. Each busy job holds one session's inputs and output on disk, keeps a few cores busy in its conversion, and shares the host's network with the others' downloads and uploads. With about 57 TB free on `/vol/storage`, the disk is not the limit. Check `nproc` and `free -g` before going past 4: allow about 4 cores and 32 GB of RAM per runner, more if a lab's conversion is known to be heavy. `DISK_RESERVE_GB` (1000 by default) is the room kept free for conversion output.
 
