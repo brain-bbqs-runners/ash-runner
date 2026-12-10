@@ -180,12 +180,10 @@ case "$command" in
     catch_up
     # Rewrites the disk-usage branch as one commit, so it is force-pushed
     # (the + refspec), and only it.
-    # Runners on one host are named <host>-<n> besides the first, <host>,
-    # so the host's drive keeps one line in the chart whichever measures it.
-    host="${RUNNER_NAME:-$(hostname)}"
-    [[ $host =~ ^(.+)-[0-9]+$ ]] && host="${BASH_REMATCH[1]}"
+    # Named after the machine, not the runner, so a host's drive keeps one
+    # line in the chart whichever of its runners measures it.
     python3 "$scripts/update_disk_usage.py" "$hub" "$root" \
-      --threshold "${DISK_ALERT_PERCENT:-50}" --runner "$host"
+      --threshold "${DISK_ALERT_PERCENT:-50}" --runner "$(hostname -s)"
     push +refs/heads/disk-usage:refs/heads/disk-usage
     ;;
   *)

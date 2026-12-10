@@ -11,7 +11,7 @@ Self-hosted runner for BBQS [ASH (Automated Standardization Helper)](https://git
 
 The reusable `ingest.yml` lists the projects in the ASH repo's `dispatch/projects.json` and starts one job per project (`ingest_project.yml`), all at once. As many run at a time as there are idle runners. Each project has its own `concurrency` group, `ingest-<project>`, shared by both entry points. A project never overlaps itself, and a project that runs for days holds up no other. While a project runs, the next run of it waits, and a newer one replaces the waiting one. Dry runs never wait.
 
-A failed or cancelled project job sends an email naming the project, as soon as that job ends. Once per real run, a `Disk` job records the work drive's usage on the tracking repository's `disk-usage` branch, beside the project jobs rather than after them, and Scheduled Ingest emails when it is at or above the threshold. Rows are tagged with the host, the runner's name without a trailing `-<n>`. The chart draws one line per host, so swapping hosts does not look like lost data, and the disk alert only looks at the host that just measured.
+A failed or cancelled project job sends an email naming the project, as soon as that job ends. Once per real run, a `Disk` job records the work drive's usage on the tracking repository's `disk-usage` branch, beside the project jobs rather than after them, and Scheduled Ingest emails when it is at or above the threshold. Rows are tagged with the machine's hostname, whichever of its runners measured. The chart draws one line per host, so swapping hosts does not look like lost data, and the disk alert only looks at the host that just measured.
 
 Rebuild Runner Tools has its own group and is safe while ingests run. Each install is its own folder under `~/ember-tools.d`. A job keeps the install it started with until it ends, a rebuild points new jobs at a new install, and an old install is deleted only once no job holds it.
 
@@ -49,21 +49,21 @@ A runner process runs one job at a time, so a host runs as many projects at once
 # Registration token: Settings -> Actions -> Runners -> New self-hosted runner.
 # One token registers any number of runners within its hour.
 TOKEN=<REGISTRATION_TOKEN>
-HOST=upenn
+NAME=ember-pennbrains
 # Same version as the first runner, so its tarball can be reused if downloaded.
 VERSION="$(~/actions-runner/bin/Runner.Listener --version)"
-for n in 2 3 4; do
+for n in 1 2 3 4; do
   mkdir -p ~/actions-runner-$n && cd ~/actions-runner-$n
   curl -fsSL -o runner.tar.gz \
     "https://github.com/actions/runner/releases/download/v$VERSION/actions-runner-linux-x64-$VERSION.tar.gz"
   tar xzf runner.tar.gz && rm runner.tar.gz
   ./config.sh --url https://github.com/brain-bbqs-runners/ash-runner --token "$TOKEN" \
-    --name "$HOST-$n" --labels ember,ingest --unattended
+    --name "$NAME-$n" --labels ember,ingest --unattended
   sudo ./svc.sh install && sudo ./svc.sh start
 done
 ```
 
-Replace `~/actions-runner` with the first runner's folder. Keep the `<host>-<n>` names: the disk-usage chart drops the `-<n>` to name the host. The runners register with `--labels ember,ingest` and get `self-hosted` on their own, the three labels every job asks for. They auto-update themselves after that.
+Replace `~/actions-runner` with the first runner's folder. The runners register with `--labels ember,ingest` and get `self-hosted` on their own, the three labels every job asks for. They auto-update themselves after that.
 
 How many: 4 runners in all is a good start, and 6 the most worth having. There are 13 projects, but most finish in minutes on a day with nothing new, so only the few with real work hold a runner for long. Each busy job holds one session's inputs and output on disk, keeps a few cores busy in its conversion, and shares the host's network with the others' downloads and uploads. With about 57 TB free on `/vol/storage`, the disk is not the limit. Check `nproc` and `free -g` before going past 4: allow about 4 cores and 32 GB of RAM per runner, more if a lab's conversion is known to be heavy. `DISK_RESERVE_GB` (1000 by default) is the room kept free for conversion output.
 
