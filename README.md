@@ -11,7 +11,7 @@ Self-hosted runner for BBQS [ASH (Automated Standardization Helper)](https://git
 
 The reusable `ingest.yml` lists the projects in the ASH repo's `dispatch/projects.json` and starts one job per project (`ingest_project.yml`), all at once. As many run at a time as there are idle runners. Each project has its own `concurrency` group, `ingest-<project>`, shared by both entry points. A project never overlaps itself, and a project that runs for days holds up no other. While a project runs, the next run of it waits, and a newer one replaces the waiting one. Dry runs never wait.
 
-A failed or cancelled project job sends an email naming the project, as soon as that job ends. Once per real run, a `Disk` job records the work drive's usage on the tracking repository's `disk-usage` branch, beside the project jobs rather than after them, and Scheduled Ingest emails when it is at or above the threshold. Rows are tagged with `EMBER_HOST`, or the runner's name without it. The chart draws one line per host, so swapping hosts does not look like lost data, and the disk alert only looks at the host that just measured.
+A failed or cancelled project job sends an email naming the project, as soon as that job ends. Once per real run, a `Disk` job records the work drive's usage on the tracking repository's `disk-usage` branch, beside the project jobs rather than after them, and Scheduled Ingest emails when it is at or above the threshold. Rows are tagged with the host, the runner's name without a trailing `-<n>`. The chart draws one line per host, so swapping hosts does not look like lost data, and the disk alert only looks at the host that just measured.
 
 Rebuild Runner Tools has its own group and is safe while ingests run. Each install is its own folder under `~/ember-tools.d`. A job keeps the install it started with until it ends, a rebuild points new jobs at a new install, and an old install is deleted only once no job holds it.
 
@@ -39,14 +39,7 @@ The token is on that same settings page. To keep the runner running after logout
 
 The host needs `python3` (3.10+), `git`, `curl` and `flock` (util-linux). It also needs unprivileged user namespaces, so `unshare --user --map-root-user true` must succeed. Nothing else is installed by hand. The first run installs Apptainer, git-annex, DataLad, datalad-container and con-duct under `~/ember-tools.d`, without root.
 
-Give every runner on a host the same work root by adding these lines to the `.env` file in its folder, then restarting it. The runner reads `.env` only when it starts.
-
-```bash
-EMBER_ROOT=/vol/storage/ember
-EMBER_HOST=upenn
-```
-
-`EMBER_ROOT` holds `ember-tracking`, `ember-tracking-jobs`, `ember-incoming` and `ember-standardized`. Without it, each runner keeps its own copies in its own workspace: another clone of the tracking dataset with its own copy of every image, and disk claims the other runners cannot see. `EMBER_HOST` names the host in the disk-usage table.
+Set the `EMBER_ROOT` repository variable to the folder every runner should keep its data in. It holds `ember-tracking`, `ember-tracking-jobs`, `ember-incoming` and `ember-standardized`. Without it, each runner keeps its own copies in its own workspace: another clone of the tracking dataset with its own copy of every image, and disk claims the other runners cannot see. The variable applies to every runner, so the folder must exist at that path on each host that runs ingests.
 
 ### Several runners on one host
 
@@ -66,12 +59,11 @@ for n in 2 3 4; do
   tar xzf runner.tar.gz && rm runner.tar.gz
   ./config.sh --url https://github.com/brain-bbqs-runners/ash-runner --token "$TOKEN" \
     --name "$HOST-$n" --labels ember,ingest --unattended
-  printf 'EMBER_ROOT=/vol/storage/ember\nEMBER_HOST=%s\n' "$HOST" >> .env
   sudo ./svc.sh install && sudo ./svc.sh start
 done
 ```
 
-Replace `~/actions-runner` with the first runner's folder. The runners register with `--labels ember,ingest` and get `self-hosted` on their own, the three labels every job asks for. They auto-update themselves after that.
+Replace `~/actions-runner` with the first runner's folder. Keep the `<host>-<n>` names: the disk-usage chart drops the `-<n>` to name the host. The runners register with `--labels ember,ingest` and get `self-hosted` on their own, the three labels every job asks for. They auto-update themselves after that.
 
 How many: 4 runners in all is a good start, and 6 the most worth having. There are 13 projects, but most finish in minutes on a day with nothing new, so only the few with real work hold a runner for long. Each busy job holds one session's inputs and output on disk, keeps a few cores busy in its conversion, and shares the host's network with the others' downloads and uploads. With about 57 TB free on `/vol/storage`, the disk is not the limit. Check `nproc` and `free -g` before going past 4: allow about 4 cores and 32 GB of RAM per runner, more if a lab's conversion is known to be heavy. `DISK_RESERVE_GB` (1000 by default) is the room kept free for conversion output.
 
@@ -81,29 +73,7 @@ What the shared paths mean when several runners run as one account:
 - `$EMBER_ROOT/ember-tracking` is the host's one clone of the tracking dataset, shared by all its runners. The worktrees under `$EMBER_ROOT/ember-tracking-jobs` are one per project, and a project's worktree is only ever used by one job at a time, since the project never overlaps itself. They stay between runs. A worktree whose push failed keeps its commits for the next run.
 - Each runner's own `_work` folder holds only its checkouts of this repository and ASH.
 
-To move a host that already ran ingests onto a shared root, wait until no ingest job is running (restarting a runner ends its job), then:
-
-```bash
-sudo ./svc.sh stop                           # in the first runner's folder
-ls -d _work/*/*/ember-*                      # where its data is now
-mkdir -p /vol/storage/ember
-mv _work/<repo>/<repo>/ember-* /vol/storage/ember/   # a rename when both are on /vol/storage
-printf 'EMBER_ROOT=/vol/storage/ember\nEMBER_HOST=upenn\n' >> .env
-sudo ./svc.sh start
-```
-
-Check with `df` that the old folder and `/vol/storage` are on the same filesystem first. Otherwise `mv` copies everything.
-
-Repository secrets:
-
-| Secret | What it is |
-| --- | --- |
-| `EMBER_DANDI_API_KEY` | DANDI API key for the `ember-dandi` instance |
-| `TRACKING_TOKEN` | Fine-grained token for [`data-ingest-runner-tracking`](https://github.com/brain-bbqs/data-ingest-runner-tracking), Contents read and write |
-| `MAIL_USERNAME`, `MAIL_PASSWORD` | Gmail address and app password for the notification emails |
-| `RUNNER_STATUS_TOKEN` | Fine-grained token for this repository, Administration read and Variables read and write, used by the watchdog |
-
-Optional repository variables are `ASH_REF` (a standing override of the ASH ref), `DISK_ALERT_PERCENT` (the disk-usage alert threshold, 50 by default), `DISK_RESERVE_GB` (disk kept free for conversion output beyond what running projects have claimed, 1000 by default), and `REGISTRY_PATH` and `SESSIONS_PATH` (absolute paths on the runner to a `projects.json` and `sessions.json` that replace the ASH repository's copies).
+A host that already ran ingests keeps its data in its first runner's workspace. To share it without moving anything, find it with `ls -d <first runner folder>/_work/*/*/ember-*` and set `EMBER_ROOT` to the folder that holds those. Jobs on that first runner then use the same folders as before.
 
 ## Why doesn't this repository allow pull requests from external forks?
 

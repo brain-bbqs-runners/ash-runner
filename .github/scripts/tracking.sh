@@ -16,8 +16,8 @@
 # branch holds $EMBER_ROOT/ember-tracking.lock, and every push retries over a
 # fresh fetch, so several hosts can push to the one records branch.
 #
-# EMBER_ROOT defaults to the job's workspace. Set it in the .env of every
-# runner on a host to one shared folder (see the README).
+# EMBER_ROOT comes from the repository variable of that name and defaults to
+# the job's workspace (see the README).
 set -euo pipefail
 
 root="${EMBER_ROOT:-${GITHUB_WORKSPACE:?EMBER_ROOT or GITHUB_WORKSPACE must be set}}"
@@ -180,8 +180,12 @@ case "$command" in
     catch_up
     # Rewrites the disk-usage branch as one commit, so it is force-pushed
     # (the + refspec), and only it.
+    # Runners on one host are named <host>-<n> besides the first, <host>,
+    # so the host's drive keeps one line in the chart whichever measures it.
+    host="${RUNNER_NAME:-$(hostname)}"
+    [[ $host =~ ^(.+)-[0-9]+$ ]] && host="${BASH_REMATCH[1]}"
     python3 "$scripts/update_disk_usage.py" "$hub" "$root" \
-      --threshold "${DISK_ALERT_PERCENT:-50}" --runner "${EMBER_HOST:-${RUNNER_NAME:-$(hostname)}}"
+      --threshold "${DISK_ALERT_PERCENT:-50}" --runner "$host"
     push +refs/heads/disk-usage:refs/heads/disk-usage
     ;;
   *)

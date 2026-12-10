@@ -151,6 +151,7 @@ jobs:
         env:
           TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
           DISK_ALERT_PERCENT: ${{ vars.DISK_ALERT_PERCENT || '50' }}
+          EMBER_ROOT: ${{ vars.EMBER_ROOT }}
         run: runner/.github/scripts/tracking.sh disk
 
   # Same delivery as ingest_project.yml's NotifyOnFailure. Scheduled Ingest

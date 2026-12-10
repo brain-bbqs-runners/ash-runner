@@ -72,11 +72,13 @@ jobs:
           path: runner
           sparse-checkout: .github/scripts
 
-      # Every runner on a host shares one EMBER_ROOT, set in each runner's
-      # .env (see README). Without it, each runner keeps its own copies in
+      # Every runner shares the folder the EMBER_ROOT repository variable
+      # names (see README). Without it, each runner keeps its own copies in
       # its workspace.
       - name: Choose work root
         if: ${{ inputs.dry_run != true }}
+        env:
+          EMBER_ROOT: ${{ vars.EMBER_ROOT }}
         run: echo "EMBER_ROOT=${EMBER_ROOT:-$GITHUB_WORKSPACE}" >> "$GITHUB_ENV"
 
       # Installs into the runner account's own home, so the host needs no
