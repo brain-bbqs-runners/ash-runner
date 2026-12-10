@@ -50,8 +50,8 @@ A runner process runs one job at a time, so a host runs as many projects at once
 # One token registers any number of runners within its hour.
 TOKEN=<REGISTRATION_TOKEN>
 NAME=ember-pennbrains
-# Same version as the first runner, so its tarball can be reused if downloaded.
-VERSION="$(~/actions-runner/bin/Runner.Listener --version)"
+# The version that settings page shows, e.g. 2.330.0.
+VERSION=<RUNNER_VERSION>
 for n in 1 2 3 4; do
   mkdir -p ~/actions-runner-$n && cd ~/actions-runner-$n
   curl -fsSL -o runner.tar.gz \
@@ -63,7 +63,7 @@ for n in 1 2 3 4; do
 done
 ```
 
-Replace `~/actions-runner` with the first runner's folder. The runners register with `--labels ember,ingest` and get `self-hosted` on their own, the three labels every job asks for. They auto-update themselves after that.
+The runners register with `--labels ember,ingest` and get `self-hosted` on their own, the three labels every job asks for. They auto-update themselves after that.
 
 How many: 4 runners in all is a good start, and 6 the most worth having. There are 13 projects, but most finish in minutes on a day with nothing new, so only the few with real work hold a runner for long. Each busy job holds one session's inputs and output on disk, keeps a few cores busy in its conversion, and shares the host's network with the others' downloads and uploads. With about 57 TB free on `/vol/storage`, the disk is not the limit. Check `nproc` and `free -g` before going past 4: allow about 4 cores and 32 GB of RAM per runner, more if a lab's conversion is known to be heavy. `DISK_RESERVE_GB` (1000 by default) is the room kept free for conversion output.
 
@@ -73,7 +73,17 @@ What the shared paths mean when several runners run as one account:
 - `$EMBER_ROOT/ember-tracking` is the host's one clone of the tracking dataset, shared by all its runners. The worktrees under `$EMBER_ROOT/ember-tracking-jobs` are one per project, and a project's worktree is only ever used by one job at a time, since the project never overlaps itself. They stay between runs. A worktree whose push failed keeps its commits for the next run.
 - Each runner's own `_work` folder holds only its checkouts of this repository and ASH.
 
-A host that already ran ingests keeps its data in its first runner's workspace. To share it without moving anything, find it with `ls -d <first runner folder>/_work/*/*/ember-*` and set `EMBER_ROOT` to the folder that holds those. Jobs on that first runner then use the same folders as before.
+To replace a runner that already ran ingests, move its data out of its folder first, since that folder goes when the runner does. Wait until it runs no job (stopping it ends the job), then in its folder:
+
+```bash
+sudo ./svc.sh stop && sudo ./svc.sh uninstall
+./config.sh remove --token <REMOVAL_TOKEN>   # from that runner's page under Settings -> Actions -> Runners
+ls -d _work/*/*/ember-*                      # where its data is
+mkdir -p /vol/storage/ember
+mv _work/<repo>/<repo>/ember-* /vol/storage/ember/
+```
+
+Check with `df` that the runner folder and `/vol/storage` are on the same filesystem first, so `mv` is a rename rather than a copy. Then set the `EMBER_ROOT` variable to `/vol/storage/ember`, register the new runners, and delete the old runner's folder and `~/ember-tools`.
 
 ## Why doesn't this repository allow pull requests from external forks?
 
