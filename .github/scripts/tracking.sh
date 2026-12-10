@@ -6,21 +6,21 @@
 #   tracking.sh finish KEY          put KEY's commits on records and push them
 #   tracking.sh disk                record the work drive's usage and push the disk-usage branch
 #
-# The hub, $EMBER_ROOT/ember-tracking, is one DataLad clone of the tracking
+# The hub, $WORK_ROOT/ember-tracking, is one DataLad clone of the tracking
 # dataset per host. It holds the annexed images and the records branch.
 # Each project commits in its own git worktree,
-# $EMBER_ROOT/ember-tracking-jobs/<key>, on its own branch ingest/<key>, so
+# $WORK_ROOT/ember-tracking-jobs/<key>, on its own branch ingest/<key>, so
 # the long datalad runs of different projects never share a git index. Its
 # commits touch only records/<key>/ and state/<key>.json, so they always
 # rebase cleanly onto records. Every step that changes the hub or a shared
-# branch holds $EMBER_ROOT/ember-tracking.lock, and every push retries over a
+# branch holds $WORK_ROOT/ember-tracking.lock, and every push retries over a
 # fresh fetch, so several hosts can push to the one records branch.
 #
-# EMBER_ROOT comes from the repository variable of that name and defaults to
+# WORK_ROOT comes from the repository variable of that name and defaults to
 # the job's workspace (see the README).
 set -euo pipefail
 
-root="${EMBER_ROOT:-${GITHUB_WORKSPACE:?EMBER_ROOT or GITHUB_WORKSPACE must be set}}"
+root="${WORK_ROOT:-${GITHUB_WORKSPACE:?WORK_ROOT or GITHUB_WORKSPACE must be set}}"
 hub="$root/ember-tracking"
 url="${TRACKING_URL:-https://github.com/brain-bbqs/data-ingest-runner-tracking}"
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -19,9 +19,9 @@ Rebuild Runner Tools has its own group and is safe while ingests run. Each insta
 
 Projects share the host, so each job keeps out of the others' way.
 
-- **Tracking dataset.** Each host keeps one clone, `$EMBER_ROOT/ember-tracking`, which holds the images. Each project commits in its own git worktree of it, `$EMBER_ROOT/ember-tracking-jobs/<project>`, on its own branch, so two long DataLad runs never share a git index. At its end a job rebases its commits onto `records` and pushes, retrying over a fresh fetch when another host pushed first. Its commits touch only that project's records and state, so the rebase never conflicts. Every step that changes the clone holds `$EMBER_ROOT/ember-tracking.lock`. See `.github/scripts/tracking.sh`.
+- **Tracking dataset.** Each host keeps one clone, `$WORK_ROOT/ember-tracking`, which holds the images. Each project commits in its own git worktree of it, `$WORK_ROOT/ember-tracking-jobs/<project>`, on its own branch, so two long DataLad runs never share a git index. At its end a job rebases its commits onto `records` and pushes, retrying over a fresh fetch when another host pushed first. Its commits touch only that project's records and state, so the rebase never conflicts. Every step that changes the clone holds `$WORK_ROOT/ember-tracking.lock`. See `.github/scripts/tracking.sh`.
 - **Images.** A job updates its project's images in the host's clone under that lock, so two jobs never pull one image at once. Dispatch then runs with `--pinned` and never changes them.
-- **Disk.** Before each download a project claims the session's size under `$EMBER_ROOT/ember-incoming/.claims`. A download goes ahead only when the free space, less the other projects' claims and `DISK_RESERVE_GB`, still holds it.
+- **Disk.** Before each download a project claims the session's size under `$WORK_ROOT/ember-incoming/.claims`. A download goes ahead only when the free space, less the other projects' claims and `DISK_RESERVE_GB`, still holds it.
 - **Shared dandisets.** Projects that share an incoming or standardized dandiset (`suthana/*`, `talmo/*`) keep a local copy per project, since each empties its copy between sessions.
 
 ## Runner setup
@@ -39,7 +39,7 @@ The token is on that same settings page. To keep the runner running after logout
 
 The host needs `python3` (3.10+), `git`, `curl` and `flock` (util-linux). It also needs unprivileged user namespaces, so `unshare --user --map-root-user true` must succeed. Nothing else is installed by hand. The first run installs Apptainer, git-annex, DataLad, datalad-container and con-duct under `~/ember-tools.d`, without root.
 
-Set the `EMBER_ROOT` repository variable to the folder every runner should keep its data in. It holds `ember-tracking`, `ember-tracking-jobs`, `ember-incoming` and `ember-standardized`. Without it, each runner keeps its own copies in its own workspace: another clone of the tracking dataset with its own copy of every image, and disk claims the other runners cannot see. The variable applies to every runner, so the folder must exist at that path on each host that runs ingests.
+Set the `WORK_ROOT` repository variable to the folder every runner should keep its data in. It holds `ember-tracking`, `ember-tracking-jobs`, `ember-incoming` and `ember-standardized`. Without it, each runner keeps its own copies in its own workspace: another clone of the tracking dataset with its own copy of every image, and disk claims the other runners cannot see. The variable applies to every runner, so the folder must exist at that path on each host that runs ingests.
 
 ### Several runners on one host
 
@@ -70,7 +70,7 @@ How many: 4 runners in all is a good start, and 6 the most worth having. There a
 What the shared paths mean when several runners run as one account:
 
 - `~/ember-tools.d` is shared by every runner of that account. The first job to need it installs it while the others wait on its lock. A job keeps the install it started with, and Rebuild Runner Tools adds a new install beside the old ones. The `~/ember-tools` folder older versions of this workflow used is no longer read, and can be deleted once no job from before this change is running.
-- `$EMBER_ROOT/ember-tracking` is the host's one clone of the tracking dataset, shared by all its runners. The worktrees under `$EMBER_ROOT/ember-tracking-jobs` are one per project, and a project's worktree is only ever used by one job at a time, since the project never overlaps itself. They stay between runs. A worktree whose push failed keeps its commits for the next run.
+- `$WORK_ROOT/ember-tracking` is the host's one clone of the tracking dataset, shared by all its runners. The worktrees under `$WORK_ROOT/ember-tracking-jobs` are one per project, and a project's worktree is only ever used by one job at a time, since the project never overlaps itself. They stay between runs. A worktree whose push failed keeps its commits for the next run.
 - Each runner's own `_work` folder holds only its checkouts of this repository and ASH.
 
 To replace a runner that already ran ingests, move its data out of its folder first, since that folder goes when the runner does. Wait until it runs no job (stopping it ends the job), then in its folder:
@@ -83,7 +83,7 @@ mkdir -p /vol/storage/ember
 mv _work/<repo>/<repo>/ember-* /vol/storage/ember/
 ```
 
-Check with `df` that the runner folder and `/vol/storage` are on the same filesystem first, so `mv` is a rename rather than a copy. Then set the `EMBER_ROOT` variable to `/vol/storage/ember`, register the new runners, and delete the old runner's folder and `~/ember-tools`.
+Check with `df` that the runner folder and `/vol/storage` are on the same filesystem first, so `mv` is a rename rather than a copy. Then set the `WORK_ROOT` variable to `/vol/storage/ember`, register the new runners, and delete the old runner's folder and `~/ember-tools`.
 
 ## Why doesn't this repository allow pull requests from external forks?
 

@@ -72,14 +72,14 @@ jobs:
           path: runner
           sparse-checkout: .github/scripts
 
-      # Every runner shares the folder the EMBER_ROOT repository variable
+      # Every runner shares the folder the WORK_ROOT repository variable
       # names (see README). Without it, each runner keeps its own copies in
       # its workspace.
       - name: Choose work root
         if: ${{ inputs.dry_run != true }}
         env:
-          EMBER_ROOT: ${{ vars.EMBER_ROOT }}
-        run: echo "EMBER_ROOT=${EMBER_ROOT:-$GITHUB_WORKSPACE}" >> "$GITHUB_ENV"
+          WORK_ROOT: ${{ vars.WORK_ROOT }}
+        run: echo "WORK_ROOT=${WORK_ROOT:-$GITHUB_WORKSPACE}" >> "$GITHUB_ENV"
 
       # Installs into the runner account's own home, so the host needs no
       # root setup. Built on the first run and reused after. The Rebuild
@@ -123,7 +123,7 @@ jobs:
           # shellcheck disable=SC2086
           runner/.github/scripts/tracking.sh update -- \
             python3 bbqs-ash/dispatch/dispatch.py $REGISTRY_FLAG \
-            --only "$PROJECT" --images --tracking "$EMBER_ROOT/ember-tracking"
+            --only "$PROJECT" --images --tracking "$WORK_ROOT/ember-tracking"
 
       - name: Set up tracking worktree
         id: tracking
@@ -160,8 +160,8 @@ jobs:
           if [ "$DRY_RUN" = true ]; then
             RUN_FLAGS="--dry-run"
           else
-            RUN_FLAGS="--pinned --tracking $WORKTREE --incoming-root $EMBER_ROOT/ember-incoming"
-            RUN_FLAGS="$RUN_FLAGS --standardized-root $EMBER_ROOT/ember-standardized --reserve $RESERVE_GB"
+            RUN_FLAGS="--pinned --tracking $WORKTREE --incoming-root $WORK_ROOT/ember-incoming"
+            RUN_FLAGS="$RUN_FLAGS --standardized-root $WORK_ROOT/ember-standardized --reserve $RESERVE_GB"
           fi
           # shellcheck disable=SC2086
           python3 dispatch/dispatch.py \
@@ -177,7 +177,7 @@ jobs:
           TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
         run: |
           # Nothing to push when the job stopped before it had a work root.
-          [ -n "${EMBER_ROOT:-}" ] || exit 0
+          [ -n "${WORK_ROOT:-}" ] || exit 0
           runner/.github/scripts/tracking.sh finish "$PROJECT"
 
   # Emails when a project's ingest fails or is cancelled, as soon as that

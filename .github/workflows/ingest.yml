@@ -144,14 +144,14 @@ jobs:
       - name: Set up runner tools
         run: runner/.github/scripts/setup-tools.sh
 
-      # Measures the drive holding EMBER_ROOT, then rewrites the tracking
+      # Measures the drive holding WORK_ROOT, then rewrites the tracking
       # dataset's disk-usage branch as one commit and force-pushes it.
       - name: Record disk usage
         id: disk
         env:
           TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
           DISK_ALERT_PERCENT: ${{ vars.DISK_ALERT_PERCENT || '50' }}
-          EMBER_ROOT: ${{ vars.EMBER_ROOT }}
+          WORK_ROOT: ${{ vars.WORK_ROOT }}
         run: runner/.github/scripts/tracking.sh disk
 
   # Same delivery as ingest_project.yml's NotifyOnFailure. Scheduled Ingest
