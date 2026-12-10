@@ -26,24 +26,24 @@ Projects share the host, so each job keeps out of the others' way.
 
 ## Runner setup
 
-On a Linux host, as the account that will run the jobs, download the runner from Settings -> Actions -> Runners -> New self-hosted runner. Then, in its folder:
+Everything below runs as one ordinary account, without sudo. All runners on a host run as that account, so they share its tools and can all write to the work folder.
+
+The host needs `python3` (3.10+), `git`, `curl` and `flock` (util-linux). It also needs unprivileged user namespaces, so `unshare --user --map-root-user true` must succeed. Those are the only parts that may need an admin. Nothing else is installed by hand. The first job installs Apptainer, git-annex, DataLad, datalad-container and con-duct under `~/ember-tools.d`, without root.
+
+### Work folder
+
+Pick a folder that account owns on the big disk, keep other accounts out of it, and set the `WORK_ROOT` repository variable to its absolute path. On the current host:
 
 ```bash
-sudo ./bin/installdependencies.sh
-./config.sh --url https://github.com/brain-bbqs-runners/ash-runner \
-    --token <REGISTRATION_TOKEN> --name <runner-name> --labels ember,ingest
-./run.sh
+mkdir -p /vol/storage/ember/ash-work
+chmod 700 /vol/storage/ember/ash-work
 ```
 
-The token is on that same settings page. To keep the runner running after logout, use `sudo ./svc.sh install && sudo ./svc.sh start` instead of `./run.sh`.
+with `WORK_ROOT` set to `/vol/storage/ember/ash-work`. It holds `ember-tracking`, `ember-tracking-jobs`, `ember-incoming` and `ember-standardized`. Without the variable, each runner keeps its own copies in its own workspace: another clone of the tracking dataset with its own copy of every image, and disk claims the other runners cannot see. The variable applies to every runner, so the folder must exist at that path on each host that runs ingests.
 
-The host needs `python3` (3.10+), `git`, `curl` and `flock` (util-linux). It also needs unprivileged user namespaces, so `unshare --user --map-root-user true` must succeed. Nothing else is installed by hand. The first run installs Apptainer, git-annex, DataLad, datalad-container and con-duct under `~/ember-tools.d`, without root.
+### Runners
 
-Set the `WORK_ROOT` repository variable to the folder every runner should keep its data in. It holds `ember-tracking`, `ember-tracking-jobs`, `ember-incoming` and `ember-standardized`. Without it, each runner keeps its own copies in its own workspace: another clone of the tracking dataset with its own copy of every image, and disk claims the other runners cannot see. The variable applies to every runner, so the folder must exist at that path on each host that runs ingests.
-
-### Several runners on one host
-
-A runner process runs one job at a time, so a host runs as many projects at once as it has runner processes. Each process needs its own folder, registration and service. As the account that runs the jobs:
+A runner process runs one job at a time, so a host runs as many projects at once as it has runner processes. Each needs its own folder and registration:
 
 ```bash
 # Registration token: Settings -> Actions -> Runners -> New self-hosted runner.
@@ -53,17 +53,28 @@ NAME=ember-pennbrains
 # The version that settings page shows, e.g. 2.330.0.
 VERSION=<RUNNER_VERSION>
 for n in 1 2 3 4; do
-  mkdir -p ~/actions-runner-$n && cd ~/actions-runner-$n
+  mkdir -p /vol/storage/ember/$NAME-$n && cd /vol/storage/ember/$NAME-$n
   curl -fsSL -o runner.tar.gz \
     "https://github.com/actions/runner/releases/download/v$VERSION/actions-runner-linux-x64-$VERSION.tar.gz"
   tar xzf runner.tar.gz && rm runner.tar.gz
   ./config.sh --url https://github.com/brain-bbqs-runners/ash-runner --token "$TOKEN" \
     --name "$NAME-$n" --labels ember,ingest --unattended
-  sudo ./svc.sh install && sudo ./svc.sh start
+  nohup ./run.sh >> runner.log 2>&1 &
 done
 ```
 
 The runners register with `--labels ember,ingest` and get `self-hosted` on their own, the three labels every job asks for. They auto-update themselves after that.
+
+`nohup` keeps them running after logout, but not across a reboot. To start them again after one, add a line per runner with `crontab -e`:
+
+```
+@reboot cd /vol/storage/ember/ember-pennbrains-1 && ./run.sh >> runner.log 2>&1
+@reboot cd /vol/storage/ember/ember-pennbrains-2 && ./run.sh >> runner.log 2>&1
+@reboot cd /vol/storage/ember/ember-pennbrains-3 && ./run.sh >> runner.log 2>&1
+@reboot cd /vol/storage/ember/ember-pennbrains-4 && ./run.sh >> runner.log 2>&1
+```
+
+To stop a runner, end its `run.sh` (`pkill -f /vol/storage/ember/ember-pennbrains-1/` stops that one). Stopping a runner ends the job it is running. Where an admin can set it up, `sudo ./svc.sh install && sudo ./svc.sh start` in each folder runs them as system services instead.
 
 How many: 4 runners in all is a good start, and 6 the most worth having. There are 13 projects, but most finish in minutes on a day with nothing new, so only the few with real work hold a runner for long. Each busy job holds one session's inputs and output on disk, keeps a few cores busy in its conversion, and shares the host's network with the others' downloads and uploads. With about 57 TB free on `/vol/storage`, the disk is not the limit. Check `nproc` and `free -g` before going past 4: allow about 4 cores and 32 GB of RAM per runner, more if a lab's conversion is known to be heavy. `DISK_RESERVE_GB` (1000 by default) is the room kept free for conversion output.
 
@@ -73,17 +84,17 @@ What the shared paths mean when several runners run as one account:
 - `$WORK_ROOT/ember-tracking` is the host's one clone of the tracking dataset, shared by all its runners. The worktrees under `$WORK_ROOT/ember-tracking-jobs` are one per project, and a project's worktree is only ever used by one job at a time, since the project never overlaps itself. They stay between runs. A worktree whose push failed keeps its commits for the next run.
 - Each runner's own `_work` folder holds only its checkouts of this repository and ASH.
 
-To replace a runner that already ran ingests, move its data out of its folder first, since that folder goes when the runner does. Wait until it runs no job (stopping it ends the job), then in its folder:
+### Replacing a runner that holds ingest data
+
+Move its data out of its folder first, since that folder goes when the runner does. Wait until it runs no job, stop its `run.sh`, then in its folder:
 
 ```bash
-sudo ./svc.sh stop && sudo ./svc.sh uninstall
 ./config.sh remove --token <REMOVAL_TOKEN>   # from that runner's page under Settings -> Actions -> Runners
 ls -d _work/*/*/ember-*                      # where its data is
-mkdir -p /vol/storage/ember
-mv _work/<repo>/<repo>/ember-* /vol/storage/ember/
+mv _work/<repo>/<repo>/ember-* /vol/storage/ember/ash-work/
 ```
 
-Check with `df` that the runner folder and `/vol/storage` are on the same filesystem first, so `mv` is a rename rather than a copy. Then set the `WORK_ROOT` variable to `/vol/storage/ember`, register the new runners, and delete the old runner's folder and `~/ember-tools`.
+Check with `df` that the runner folder and the work folder are on the same filesystem first, so `mv` is a rename rather than a copy. git-annex keeps its stored files read-only, so deleting the old folder afterwards needs `chmod -R u+w` on it first. Then set `WORK_ROOT`, register the new runners, and delete `~/ember-tools`.
 
 ## Why doesn't this repository allow pull requests from external forks?
 
