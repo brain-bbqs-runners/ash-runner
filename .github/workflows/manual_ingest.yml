@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       only:
-        description: "Restrict to these projects, separated by spaces or commas: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
+        description: "Restrict to these projects, separated by spaces or commas: a project key (lab/project, or the lab alone for a lab registered without a project name), e.g. talmo/slap-2m, or a lab name for all of its projects, e.g. talmo (blank = all registered projects)"
         required: false
         default: ""
       ash_ref:

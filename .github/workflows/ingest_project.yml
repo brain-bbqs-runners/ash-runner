@@ -12,7 +12,7 @@ on:
   workflow_call:
     inputs:
       project:
-        description: "Project key: a lab name, or lab/project"
+        description: "Project key: lab/project, or the lab alone for a lab registered without a project name"
         type: string
         required: true
       dry_run:
@@ -62,6 +62,15 @@ jobs:
           repository: brain-bbqs/bbqs-ash
           ref: ${{ inputs.ash_ref }}
           path: bbqs-ash
+
+      # A bare lab key such as sanes would also select that lab's other
+      # projects, which run in their own jobs. --exact keeps dispatch to this
+      # one. A bbqs-ash commit from before --exact matches keys exactly anyway.
+      - name: Match the project key exactly
+        run: |
+          if grep -q '"--exact"' bbqs-ash/dispatch/dispatch.py; then
+            echo "EXACT_FLAG=--exact" >> "$GITHUB_ENV"
+          fi
 
       # Kept in its own subdirectory: checking out to the workspace root
       # would git-clean whatever else lives there.
@@ -123,7 +132,7 @@ jobs:
           # shellcheck disable=SC2086
           runner/.github/scripts/tracking.sh update -- \
             python3 bbqs-ash/dispatch/dispatch.py $REGISTRY_FLAG \
-            --only "$PROJECT" --images --tracking "$WORK_ROOT/ember-tracking"
+            --only "$PROJECT" $EXACT_FLAG --images --tracking "$WORK_ROOT/ember-tracking"
 
       - name: Set up tracking worktree
         id: tracking
@@ -166,7 +175,7 @@ jobs:
           # shellcheck disable=SC2086
           python3 dispatch/dispatch.py \
             $REGISTRY_FLAG $SESSIONS_FLAG \
-            --only "$PROJECT" $RUN_FLAGS
+            --only "$PROJECT" $EXACT_FLAG $RUN_FLAGS
 
       # Pushes even when dispatch failed: a failed step's record is committed
       # too, and is the one most worth seeing. Only git history goes up. The

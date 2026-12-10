@@ -5,7 +5,7 @@ Self-hosted runner for BBQS [ASH (Automated Standardization Helper)](https://git
 ## Workflows
 
 - **Scheduled Ingest** (`scheduled_ingest.yml`) runs daily on its cron.
-- **Manual Ingest** (`manual_ingest.yml`) runs from the Actions tab. Its inputs are `dry_run`, `only` (one or more projects, each a lab or `<lab>/<project>`, separated by spaces or commas) and `ash_ref` (a branch, tag or SHA of the ASH repo, `main` by default).
+- **Manual Ingest** (`manual_ingest.yml`) runs from the Actions tab. Its inputs are `dry_run`, `only` (one or more names, separated by spaces or commas, each a project key such as `talmo/slap-2m` or a lab name such as `talmo` for all of that lab's projects) and `ash_ref` (a branch, tag or SHA of the ASH repo, `main` by default).
 - **Rebuild Runner Tools** (`rebuild_tools.yml`) installs the latest runner tools.
 - **Runner Watchdog** (`runner_watchdog.yml`) emails when the ingest runners all go offline or one comes back.
 
