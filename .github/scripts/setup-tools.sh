@@ -13,6 +13,10 @@
 # at a new install and deletes only the old installs no job holds, so it
 # never pulls the tools out from under a running ingest. Every runner
 # process of one account on one host shares these installs.
+#
+# ~/ember-tools.d/.lock serializes the install and cleanup only. It is
+# released before the script exits, and nothing left running in the
+# background may hold it, or every other job's setup waits for this job.
 set -euo pipefail
 
 base="$HOME/ember-tools.d"
@@ -25,7 +29,10 @@ esac
 
 mkdir -p "$base"
 exec 9> "$base/.lock"
-flock 9
+if ! flock -w 1800 9; then
+  echo "::error::Waited 30 minutes for $base/.lock, which another job's tools setup still holds. Check that job, or the host for a stuck setup-tools.sh, then re-run this one." >&2
+  exit 1
+fi
 
 install() {
   # Built in place: a conda environment hardcodes its own prefix, so it
@@ -66,12 +73,23 @@ done
 if [ -n "${GITHUB_PATH:-}" ]; then
   # Held by a background process that the runner ends with the job. Taken
   # while the install lock is still held, so no rebuild can delete this
-  # install before the hold starts.
-  nohup flock -s "$tools/.in-use" sleep infinity > /dev/null 2>&1 &
+  # install before the hold starts. 9>&- keeps the install lock out of it.
+  nohup flock -s "$tools/.in-use" sleep infinity 9>&- > /dev/null 2>&1 &
+  held=false
   for _ in $(seq 100); do
-    flock -xn "$tools/.in-use" true 2> /dev/null || break
+    if ! flock -xn "$tools/.in-use" true 2> /dev/null; then
+      held=true
+      break
+    fi
     sleep 0.1
   done
+  if ! $held; then
+    echo "::error::Could not hold $tools/.in-use, so a rebuild could delete the tools under this job." >&2
+    exit 1
+  fi
   echo "$tools/bin" >> "$GITHUB_PATH"
 fi
+
+# Setup is done: let other jobs' setup steps in.
+exec 9>&-
 echo "Runner tools: $tools"
