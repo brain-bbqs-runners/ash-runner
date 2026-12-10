@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       only:
-        description: "Restrict to these projects, separated by spaces or commas: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
+        description: "Restrict to these projects, separated by spaces or commas: a project key (lab/project, or the lab alone for a lab registered without a project name), e.g. talmo/slap-2m, or a lab name for all of its projects, e.g. talmo (blank = all registered projects)"
         type: string
         default: ""
       ash_ref:
@@ -76,13 +76,18 @@ jobs:
           set -eu
           keys="$(jq -c '[.projects[] | if .project then "\(.lab)/\(.project)" else .lab end]' bbqs-ash/dispatch/projects.json)"
           if [ -n "$ONLY" ]; then
+            # Each name is a project key, or a lab name standing for every
+            # project of that lab ("<lab>" and "<lab>/*").
             wanted="$(tr ', ' '\n\n' <<< "$ONLY" | sed '/^$/d' | jq -R . | jq -sc 'unique')"
-            unknown="$(jq -nr --argjson wanted "$wanted" --argjson keys "$keys" '$wanted - $keys | join(", ")')"
+            unknown="$(jq -nr --argjson wanted "$wanted" --argjson keys "$keys" \
+              '[$wanted[] | . as $name | select(all($keys[]; . != $name and (startswith($name + "/") | not)))]
+              | join(", ")')"
             if [ -n "$unknown" ]; then
-              echo "::error::Not a registered project: $unknown. Registered: $(jq -r 'join(", ")' <<< "$keys")"
+              echo "::error::Not a registered project or lab: $unknown. Registered: $(jq -r 'join(", ")' <<< "$keys")"
               exit 1
             fi
-            keys="$wanted"
+            keys="$(jq -c --argjson wanted "$wanted" \
+              '[.[] | . as $key | select(any($wanted[]; . as $name | $key == $name or ($key | startswith($name + "/"))))]' <<< "$keys")"
           fi
           echo "Projects: $keys"
           {
