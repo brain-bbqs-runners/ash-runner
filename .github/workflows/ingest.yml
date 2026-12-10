@@ -1,9 +1,14 @@
 name: Ingest
 
-# Reusable: holds the whole ingest job so the scheduled and manual entry
-# points (scheduled_ingest.yml, manual_ingest.yml) stay thin trigger
-# wrappers. Not triggerable on its own; runs display under the name of
-# whichever workflow called it.
+# Reusable: holds the whole ingest so the scheduled and manual entry points
+# (scheduled_ingest.yml, manual_ingest.yml) stay thin trigger wrappers. Not
+# triggerable on its own; runs display under the name of whichever workflow
+# called it.
+#
+# One job per project (ingest_project.yml), all started together and run
+# as many at a time as there are idle runners. Each project has its own
+# concurrency group, so a project never overlaps itself, and a long project
+# never holds up the others.
 
 permissions:
   contents: read
@@ -16,54 +21,40 @@ on:
         type: boolean
         default: false
       only:
-        description: "Restrict to one project: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
+        description: "Restrict to these projects, separated by spaces or commas: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
         type: string
         default: ""
       ash_ref:
         description: "bbqs-ash branch/tag/SHA to check out for this run (blank = ASH_REF variable, or 'main' if that's also unset)"
         type: string
         default: ""
+      disk_alert:
+        description: "Email when the runner's work drive is at or above DISK_ALERT_PERCENT"
+        type: boolean
+        default: false
     secrets:
       EMBER_DANDI_API_KEY:
         description: "DANDI API key for the ember-dandi instance"
-        # Not required here so a caller can run --dry-run without it; a real
-        # run fails inside dispatch.py if it's missing.
         required: false
       TRACKING_TOKEN:
         description: "Token that can push to brain-bbqs/data-ingest-runner-tracking"
-        # Not required, for the same reason. A real run without it still
-        # records everything locally, and the push step fails loudly.
         required: false
       MAIL_USERNAME:
-        description: "Gmail address the failure notice is sent from"
+        description: "Gmail address the notices are sent from"
         required: false
       MAIL_PASSWORD:
         description: "App password for MAIL_USERNAME"
         required: false
-    outputs:
-      disk_percent:
-        description: "Percent used on the runner's work drive after this run (blank on a dry run)"
-        value: ${{ jobs.Dispatch.outputs.disk_percent }}
-      disk_summary:
-        description: "One-line summary of the runner's work drive usage"
-        value: ${{ jobs.Dispatch.outputs.disk_summary }}
 
 jobs:
-  Dispatch:
-    runs-on: [self-hosted, ember, ingest]
-    # The most GitHub allows a job on a self-hosted runner (5 days). The
-    # 6h default cut off a first full pass mid-download of a large dandiset.
-    timeout-minutes: 7200
+  # Lists the projects to run from the bbqs-ash commit being run, and pins
+  # that commit, so every project job runs the same code even when the ref
+  # moves while some of them wait for a runner.
+  Plan:
+    runs-on: ubuntu-latest
     outputs:
-      disk_percent: ${{ steps.disk.outputs.percent }}
-      disk_summary: ${{ steps.disk.outputs.summary }}
-    # The host may have no git identity of its own, and datalad clone runs
-    # git annex init (which commits) before any per-repo config can be set.
-    env:
-      GIT_AUTHOR_NAME: ash-runner
-      GIT_AUTHOR_EMAIL: ash-runner@users.noreply.github.com
-      GIT_COMMITTER_NAME: ash-runner
-      GIT_COMMITTER_EMAIL: ash-runner@users.noreply.github.com
+      projects: ${{ steps.plan.outputs.projects }}
+      sha: ${{ steps.plan.outputs.sha }}
     steps:
       - name: Checkout bbqs-ash
         uses: actions/checkout@v7
@@ -74,159 +65,108 @@ jobs:
           # soak-test a branch); falls back to main.
           ref: ${{ inputs.ash_ref || vars.ASH_REF || 'main' }}
           path: bbqs-ash
+          sparse-checkout: dispatch/projects.json
+          sparse-checkout-cone-mode: false
 
-      # Only for setup-tools.sh. Kept in its own subdirectory: checking out
-      # to the workspace root would git-clean the ember-* data folders that
-      # live there.
+      - name: List projects
+        id: plan
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          set -eu
+          keys="$(jq -c '[.projects[] | if .project then "\(.lab)/\(.project)" else .lab end]' bbqs-ash/dispatch/projects.json)"
+          if [ -n "$ONLY" ]; then
+            wanted="$(tr ', ' '\n\n' <<< "$ONLY" | sed '/^$/d' | jq -R . | jq -sc 'unique')"
+            unknown="$(jq -nr --argjson wanted "$wanted" --argjson keys "$keys" '$wanted - $keys | join(", ")')"
+            if [ -n "$unknown" ]; then
+              echo "::error::Not a registered project: $unknown. Registered: $(jq -r 'join(", ")' <<< "$keys")"
+              exit 1
+            fi
+            keys="$wanted"
+          fi
+          echo "Projects: $keys"
+          {
+            echo "projects=$keys"
+            echo "sha=$(git -C bbqs-ash rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  Project:
+    name: ${{ matrix.project }}
+    needs: [Plan]
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.Plan.outputs.projects) }}
+    # A run of a project that is already running waits for it. A newer one
+    # replaces one still waiting, so at most one waits per project. The
+    # group is a literal prefix plus the project, shared by every entry
+    # point. Dry runs never wait.
+    concurrency:
+      group: >-
+        ${{ inputs.dry_run
+        && format('ingest-dry-run-{0}-{1}', github.run_id, matrix.project)
+        || format('ingest-{0}', matrix.project) }}
+      cancel-in-progress: false
+    uses: ./.github/workflows/ingest_project.yml
+    with:
+      project: ${{ matrix.project }}
+      dry_run: ${{ inputs.dry_run }}
+      ash_ref: ${{ needs.Plan.outputs.sha }}
+    secrets:
+      EMBER_DANDI_API_KEY: ${{ secrets.EMBER_DANDI_API_KEY }}
+      TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
+      MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+      MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+
+  # Once per run, on whichever runner is free first, beside the project jobs
+  # rather than after them, so a project that runs for days does not hold
+  # the reading back. Never fails the run: it's a report, not part of ingest.
+  Disk:
+    if: ${{ inputs.dry_run != true }}
+    runs-on: [self-hosted, ember, ingest]
+    timeout-minutes: 60
+    continue-on-error: true
+    outputs:
+      percent: ${{ steps.disk.outputs.percent }}
+      summary: ${{ steps.disk.outputs.summary }}
+    env:
+      GIT_AUTHOR_NAME: ash-runner
+      GIT_AUTHOR_EMAIL: ash-runner@users.noreply.github.com
+      GIT_COMMITTER_NAME: ash-runner
+      GIT_COMMITTER_EMAIL: ash-runner@users.noreply.github.com
+    steps:
       - name: Checkout ash-runner scripts
-        if: ${{ inputs.dry_run != true }}
         uses: actions/checkout@v7
         with:
           path: runner
           sparse-checkout: .github/scripts
 
-      # Installs into the runner account's own home, so the host needs no
-      # root setup. Built on the first run and reused after. The Rebuild
-      # Runner Tools workflow reinstalls it with the latest versions.
       - name: Set up runner tools
-        if: ${{ inputs.dry_run != true }}
         run: runner/.github/scripts/setup-tools.sh
 
-      # Fail once, up front, rather than once per project inside dispatch.
-      - name: Check runner tools
-        if: ${{ inputs.dry_run != true }}
-        run: |
-          missing=""
-          for tool in apptainer singularity git-annex datalad duct; do
-            command -v "$tool" > /dev/null || missing="$missing $tool"
-          done
-          datalad containers-list --help > /dev/null 2>&1 || missing="$missing datalad-container"
-          if [ -n "$missing" ]; then
-            echo "::error::Missing on the runner's PATH:$missing. Run the Rebuild Runner Tools workflow, then re-run this one."
-            exit 1
-          fi
-          # Unprivileged Apptainer runs containers in user namespaces. The
-          # one host setting that needs an admin, if a distribution disables it.
-          if ! unshare --user --map-root-user true 2> /dev/null; then
-            echo "::error::Unprivileged user namespaces are disabled on this host, which rootless Apptainer needs (see README, Runner setup)."
-            exit 1
-          fi
-
-      # Lives outside bbqs-ash/, which actions/checkout cleans every run,
-      # so the dataset and its annexed images persist between runs. The
-      # ember-tracking name and location are dispatch.py's own default.
-      - name: Update tracking dataset
-        if: ${{ inputs.dry_run != true }}
-        env:
-          TRACKING_URL: https://github.com/brain-bbqs/data-ingest-runner-tracking
-        run: |
-          set -eu
-          # A clone without git-annex set up commits the .sif images to git
-          # itself. Nothing in it was pushed (pushing fails without a
-          # git-annex branch), so starting over loses nothing on GitHub.
-          if [ -d ember-tracking ] && ! git -C ember-tracking config --get annex.uuid > /dev/null; then
-            echo "::warning::ember-tracking had no git-annex set up, so it was re-cloned."
-            rm -rf ember-tracking
-          fi
-          [ -d ember-tracking ] || datalad clone "$TRACKING_URL" ember-tracking
-          # Set on every run, so a clone made under the runner's earlier name follows it.
-          git -C ember-tracking config user.name "ash-runner"
-          git -C ember-tracking config user.email "ash-runner@users.noreply.github.com"
-          # datalad clone only sets up git-annex when the remote already
-          # has a git-annex branch, which a brand-new tracking repo lacks.
-          git -C ember-tracking config --get annex.uuid > /dev/null || git -C ember-tracking annex init "ember runner"
-          # The runner commits to records, not main, so main's history holds
-          # only the docs. The very first run branches records off main.
-          # Fast-forward only, so commits a failed push left here are kept.
-          git -C ember-tracking fetch -q origin
-          remote_records=""
-          git -C ember-tracking rev-parse -q --verify refs/remotes/origin/records > /dev/null && remote_records=refs/remotes/origin/records
-          if ! git -C ember-tracking rev-parse -q --verify refs/heads/records > /dev/null; then
-            git -C ember-tracking branch records "${remote_records:-HEAD}"
-          fi
-          git -C ember-tracking checkout -q records
-          [ -z "$remote_records" ] || git -C ember-tracking merge -q --ff-only "$remote_records"
-
-      - name: Run dispatch
-        working-directory: bbqs-ash
-        env:
-          # dispatch.py forwards this (through the environment only, never
-          # as a literal value on a command line) into every container it
-          # starts: its own dandi image
-          # (dandi download/upload run only in a container now, never
-          # directly on this host) and, when set, a project's
-          # container_image too, for labs whose conversion step itself
-          # needs DANDI access. Kept under its own name, not renamed --
-          # dandi-cli looks credentials up per dandi_instance
-          # (EMBER_DANDI_API_KEY for ember-dandi), and dispatch.py computes
-          # that name itself rather than expecting a generic DANDI_API_KEY.
-          EMBER_DANDI_API_KEY: ${{ secrets.EMBER_DANDI_API_KEY }}
-          REGISTRY_PATH: ${{ vars.REGISTRY_PATH }}
-          SESSIONS_PATH: ${{ vars.SESSIONS_PATH }}
-          DRY_RUN_FLAG: ${{ inputs.dry_run == true && '--dry-run' || '' }}
-          ONLY_FLAG: ${{ inputs.only != '' && format('--only {0}', inputs.only) || '' }}
-        run: |
-          set -eu
-          # No --incoming-root/--standardized-root/--tracking here: dispatch.py
-          # always picks its own default (ember-incoming/ember-standardized/
-          # ember-tracking siblings of this checkout) -- not overridable from
-          # this workflow.
-          REGISTRY_FLAG=""
-          [ -n "${REGISTRY_PATH:-}" ] && REGISTRY_FLAG="--registry $REGISTRY_PATH"
-          SESSIONS_FLAG=""
-          [ -n "${SESSIONS_PATH:-}" ] && SESSIONS_FLAG="--sessions $SESSIONS_PATH"
-          python3 dispatch/dispatch.py \
-            $REGISTRY_FLAG $SESSIONS_FLAG \
-            $DRY_RUN_FLAG $ONLY_FLAG
-
-      # Rewrites the tracking dataset's disk-usage branch as one commit, which
-      # the next step force-pushes. Never fails the run: it's a report, not
-      # part of ingest.
+      # Measures the drive holding WORK_ROOT, then rewrites the tracking
+      # dataset's disk-usage branch as one commit and force-pushes it.
       - name: Record disk usage
         id: disk
-        if: ${{ always() && inputs.dry_run != true }}
-        continue-on-error: true
-        run: |
-          [ -d ember-tracking/.datalad ] || exit 0
-          python3 runner/.github/scripts/update_disk_usage.py ember-tracking "$GITHUB_WORKSPACE" \
-            --threshold "${{ vars.DISK_ALERT_PERCENT || '50' }}"
-
-      # Pushes even when dispatch failed: a failed step's record is committed
-      # too, and is the one most worth seeing. Only git history goes up. The
-      # annexed images stay on this runner. disk-usage is replaced, not
-      # extended, so it is force-pushed (the + refspec), and only it.
-      - name: Push tracking dataset
-        if: ${{ always() && inputs.dry_run != true }}
         env:
           TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
-        run: |
-          set -eu
-          # Nothing to push when the update step never got a clone in place.
-          [ -d ember-tracking/.datalad ] || exit 0
-          if [ -z "${TRACKING_TOKEN:-}" ]; then
-            echo "::error::TRACKING_TOKEN is not set, so this run's records were committed on the runner but not pushed."
-            exit 1
-          fi
-          # Passed as git config through the environment, so the token is
-          # never written to disk or put on a command line.
-          disk_usage=""
-          git -C ember-tracking rev-parse -q --verify refs/heads/disk-usage > /dev/null && disk_usage="+refs/heads/disk-usage:refs/heads/disk-usage"
-          header="$(printf 'x-access-token:%s' "$TRACKING_TOKEN" | base64 -w0)"
-          echo "::add-mask::$header"
-          GIT_CONFIG_COUNT=1 \
-          GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
-          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $header" \
-            git -C ember-tracking push origin records git-annex $disk_usage
+          DISK_ALERT_PERCENT: ${{ vars.DISK_ALERT_PERCENT || '50' }}
+          WORK_ROOT: ${{ vars.WORK_ROOT }}
+        run: runner/.github/scripts/tracking.sh disk
 
-  # Emails when an ingest run, manual or scheduled, fails or is cancelled.
-  # On a GitHub-hosted runner, so the mail still goes out when the failure
-  # is the self-hosted runner itself. The runner going offline is caught
-  # sooner by the Runner Watchdog workflow.
-  NotifyOnFailure:
+  # Same delivery as ingest_project.yml's NotifyOnFailure. Scheduled Ingest
+  # turns it on, so the reminder repeats daily while the runner's work drive
+  # stays at or above the threshold. Set the DISK_ALERT_PERCENT repository
+  # variable to change the threshold (default 50).
+  NotifyOnDiskUsage:
     permissions: {}
     runs-on: ubuntu-latest
-    needs: [Dispatch]
-    if: ${{ always() && (needs.Dispatch.result == 'failure' || needs.Dispatch.result == 'cancelled') }}
+    needs: [Disk]
+    if: >-
+      ${{ always()
+      && inputs.disk_alert
+      && needs.Disk.outputs.percent != ''
+      && fromJSON(needs.Disk.outputs.percent) >= fromJSON(vars.DISK_ALERT_PERCENT || '50') }}
     steps:
       - uses: dawidd6/action-send-mail@v18
         with:
@@ -234,13 +174,10 @@ jobs:
           server_port: 465
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: >-
-            ${{ needs.Dispatch.result == 'cancelled' && 'Cancelled' || 'CI Failure' }}:
-            ASH Runner ${{ github.workflow }}
+          subject: "Disk Usage ${{ needs.Disk.outputs.percent }}%: ASH Runner"
           to: cody.c.baker.phd@gmail.com
           from: ASH Runner <ash-runner@users.noreply.github.com>
           body: >-
-            ${{ needs.Dispatch.result == 'cancelled'
-            && 'The run was cancelled, either by hand or because no runner picked it up within 24 hours.'
-            || 'The run failed.' }}
-            See https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            The runner's work drive is at or above the ${{ vars.DISK_ALERT_PERCENT || '50' }}% alert threshold:
+            ${{ needs.Disk.outputs.summary }}.
+            The current table is in https://github.com/brain-bbqs/data-ingest-runner-tracking#runner-disk-usage

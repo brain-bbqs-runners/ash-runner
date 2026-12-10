@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       only:
-        description: "Restrict to one project: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
+        description: "Restrict to these projects, separated by spaces or commas: a lab name, or lab/project for a lab registered with a project name, e.g. zhang/ferret-hyperscanning (blank = all registered projects)"
         required: false
         default: ""
       ash_ref:
@@ -21,12 +21,9 @@ on:
         required: false
         default: ""
 
-# Literal group name, shared with Scheduled Ingest: github.workflow differs
-# between the two entry points, so a constant is what keeps a manual run
-# and a scheduled run from ingesting at the same time.
-concurrency:
-  group: ingest
-  cancel-in-progress: false
+# No workflow-level concurrency group: ingest.yml gives each project its
+# own, shared with Scheduled Ingest, so a project never overlaps itself
+# while different projects run at the same time.
 
 jobs:
   Ingest:

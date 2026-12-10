@@ -8,8 +8,9 @@ with a single parentless commit holding just those two files. The workflow
 force-pushes that branch, so it never accumulates history. The CSV is the
 history. The README on the dataset's main branch embeds the chart by URL.
 
-Each row records the runner it came from (`RUNNER_NAME`, which GitHub sets in
-the job environment), since every runner host has its own drive. The chart
+Each row records the host it came from (`--runner`, which tracking.sh sets
+to the machine's short hostname, so all runners of one host share it), since
+every runner host has its own drive. The chart
 draws one line per runner and drive, and its headline shows only the runner
 that just measured, so swapping hosts never reads as lost data.
 
