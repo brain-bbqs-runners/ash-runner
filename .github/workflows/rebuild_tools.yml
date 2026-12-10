@@ -1,10 +1,11 @@
 name: Rebuild Runner Tools
 
-# Wipes ~/ember-tools on the runner and reinstalls Apptainer, git-annex,
-# DataLad, datalad-container and con-duct at their latest versions, then
-# prints what it installed. Run it to pick up upgrades or to repair a broken
-# install. Ingest builds the tools itself on first use, so this is never
-# needed for a fresh runner.
+# Installs Apptainer, git-annex, DataLad, datalad-container and con-duct at
+# their latest versions as a new install under ~/ember-tools.d on the runner
+# that picks it up, then prints what it installed. Run it to pick up
+# upgrades or to repair a broken install. Ingest builds the tools itself on
+# first use, so this is never needed for a fresh runner. Runners of one
+# account on one host share the installs. Another host needs its own run.
 
 on:
   workflow_dispatch:
@@ -12,10 +13,11 @@ on:
 permissions:
   contents: read
 
-# Shares the ingest workflows' group, so a rebuild never pulls the tools out
-# from under a running ingest, and an ingest waits for a rebuild to finish.
+# Safe while ingests run: each ingest job keeps the install it started with,
+# and setup-tools.sh deletes an old install only once no job holds it. Jobs
+# that start after the rebuild use the new one.
 concurrency:
-  group: ingest
+  group: rebuild-tools
   cancel-in-progress: false
 
 jobs:
