@@ -5,6 +5,9 @@
 #   tracking.sh start KEY           give project KEY its worktree, on top of the hub's records branch
 #   tracking.sh finish KEY          put KEY's commits on records and push them
 #   tracking.sh disk                record the work drive's usage and push the disk-usage branch
+#                                   (git and python3 only, so it needs no runner tools once the
+#                                   hub exists; TRACKING_LOCK_WAIT seconds bounds its wait for
+#                                   the lock, after which it skips this reading)
 #
 # The hub, $WORK_ROOT/ember-tracking, is one DataLad clone of the tracking
 # dataset per host. It holds the annexed images and the records branch.
@@ -25,10 +28,11 @@ hub="$root/ember-tracking"
 url="${TRACKING_URL:-https://github.com/brain-bbqs/data-ingest-runner-tracking}"
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# hold_lock [SECONDS]: waits for the lock, at most SECONDS when given.
 hold_lock() {
   mkdir -p "$root"
   exec 9> "$root/ember-tracking.lock"
-  flock 9
+  flock ${1:+-w "$1"} 9
 }
 
 ensure_hub() {
@@ -81,6 +85,8 @@ catch_up() {
   fi
 }
 
+# push REFSPEC...: pushes to the tracking dataset, retrying over a fresh
+# fetch when another host pushed first.
 push() {
   if [ -z "${TRACKING_TOKEN:-}" ]; then
     echo "::error::TRACKING_TOKEN is not set, so these records were committed on the runner but not pushed."
@@ -95,13 +101,14 @@ push() {
     if GIT_CONFIG_COUNT=1 \
       GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
       GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $header" \
-      git -C "$hub" push -q origin records git-annex "$@"; then
+      git -C "$hub" push -q origin "$@"; then
       return 0
     fi
     # Another host pushed first.
     echo "Push attempt $attempt failed, fetching and retrying."
     sleep $((attempt * 15))
-    catch_up
+    # Only records needs rebasing onto what the other host pushed.
+    case " $* " in *" records "*) catch_up ;; esac
   done
   echo "::error::Could not push the tracking dataset after 5 attempts. Its commits stay on the runner and go up with the next push."
   return 1
@@ -128,7 +135,7 @@ case "$command" in
       "$@"
     fi
     # Not fatal: what stays unpushed goes up with the job's own push.
-    if unpushed && ! push; then
+    if unpushed && ! push records git-annex; then
       echo "::warning::The hub's new commits were not pushed yet."
     fi
     ;;
@@ -172,12 +179,23 @@ case "$command" in
       exit 1
     fi
     git -C "$hub" merge -q --ff-only "$branch"
-    push
+    push records git-annex
     ;;
   disk)
-    hold_lock
-    ensure_hub
-    catch_up
+    # Touches only the disk-usage branch, never records, so it runs with
+    # git and python3 alone and never waits on a rebase or git-annex.
+    if ! hold_lock "${TRACKING_LOCK_WAIT:-}"; then
+      echo "::notice::Skipped this disk usage reading: another job held $root/ember-tracking.lock for ${TRACKING_LOCK_WAIT:-}s."
+      exit 0
+    fi
+    # Only a brand-new host lacks the hub, and making one needs the runner tools.
+    if ! git -C "$hub" rev-parse --git-dir > /dev/null 2>&1; then
+      if ! command -v datalad > /dev/null; then
+        echo "::notice::Skipped this disk usage reading: $hub does not exist yet. The first ingest creates it."
+        exit 0
+      fi
+      ensure_hub
+    fi
     # Rewrites the disk-usage branch as one commit, so it is force-pushed
     # (the + refspec), and only it.
     # Named after the machine, not the runner, so a host's drive keeps one
