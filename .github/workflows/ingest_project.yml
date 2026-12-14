@@ -46,6 +46,7 @@ jobs:
     runs-on: [self-hosted, ember, ingest]
     # The most GitHub allows a job on a self-hosted runner (5 days). The
     # 6h default cut off a first full pass mid-download of a large dandiset.
+    # Run dispatch has a shorter limit of its own, so records still get pushed.
     timeout-minutes: 7200
     # The host may have no git identity of its own, and datalad clone runs
     # git annex init (which commits) before any per-repo config can be set.
@@ -139,7 +140,11 @@ jobs:
         if: ${{ inputs.dry_run != true }}
         run: runner/.github/scripts/tracking.sh start "$PROJECT"
 
+      # Stops well short of the job's limit, so the push below still has
+      # time to run. At the job's own limit GitHub may end the job without
+      # running any later step. The margin also covers the setup steps above.
       - name: Run dispatch
+        timeout-minutes: 6960
         working-directory: bbqs-ash
         env:
           # dispatch.py forwards this (through the environment only, never
@@ -177,11 +182,13 @@ jobs:
             $REGISTRY_FLAG $SESSIONS_FLAG \
             --only "$PROJECT" $EXACT_FLAG $RUN_FLAGS
 
-      # Pushes even when dispatch failed: a failed step's record is committed
-      # too, and is the one most worth seeing. Only git history goes up. The
+      # Pushes even when dispatch failed or timed out: a failed step's record
+      # is committed too, and is the one most worth seeing, and finish saves
+      # what a killed step left uncommitted. Only git history goes up. The
       # annexed images stay on this runner.
       - name: Push tracking records
         if: ${{ always() && inputs.dry_run != true }}
+        timeout-minutes: 60
         env:
           TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
         run: |
