@@ -1,0 +1,55 @@
+name: Disk Usage
+
+# Records the runner host's work drive usage every 6 hours, on top of the
+# reading each ingest run takes at its start (ingest.yml's Disk job), so the
+# chart in brain-bbqs/data-ingest-runner-tracking shows the drive filling
+# during a long run. The daily alert stays with Scheduled Ingest.
+#
+# Kept light so it never holds up an ingest: no runner tools setup (and so
+# no wait on its lock), only git and python3, and at most a few minutes'
+# wait for the tracking dataset's lock, after which it skips the reading.
+# While every runner is busy it waits in the queue, and a newer reading
+# replaces one still waiting.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: disk-usage
+  cancel-in-progress: false
+
+jobs:
+  Disk:
+    runs-on: [self-hosted, ember, ingest]
+    timeout-minutes: 20
+    # A report, not part of ingest: a failed reading never fails the run,
+    # so GitHub sends no failure mail for it.
+    continue-on-error: true
+    env:
+      GIT_AUTHOR_NAME: ash-runner
+      GIT_AUTHOR_EMAIL: ash-runner@users.noreply.github.com
+      GIT_COMMITTER_NAME: ash-runner
+      GIT_COMMITTER_EMAIL: ash-runner@users.noreply.github.com
+    steps:
+      # In its own subdirectory: checking out to the workspace root would
+      # git-clean whatever else lives there.
+      - name: Checkout ash-runner scripts
+        uses: actions/checkout@v7
+        with:
+          path: runner
+          sparse-checkout: .github/scripts
+
+      - name: Record disk usage
+        env:
+          TRACKING_TOKEN: ${{ secrets.TRACKING_TOKEN }}
+          DISK_ALERT_PERCENT: ${{ vars.DISK_ALERT_PERCENT || '50' }}
+          WORK_ROOT: ${{ vars.WORK_ROOT }}
+          # Image pulls hold the lock for a long time. Skip rather than
+          # keep a runner from the ingest jobs.
+          TRACKING_LOCK_WAIT: "300"
+        run: runner/.github/scripts/tracking.sh disk
