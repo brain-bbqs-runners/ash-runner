@@ -9,8 +9,9 @@ force-pushes that branch, so it never accumulates history. The CSV is the
 history. The README on the dataset's main branch embeds the chart by URL.
 
 Each row records the host it came from (`--runner`, which tracking.sh sets
-to the machine's short hostname, so all runners of one host share it), since
-every runner host has its own drive. The chart
+to the machine's short hostname, so all runners of one host share it, and
+HOST_NAMES maps to the name the host's line already has), since every runner
+host has its own drive. The chart
 draws one line per runner and drive, and its headline shows only the runner
 that just measured, so swapping hosts never reads as lost data.
 
@@ -60,6 +61,10 @@ FIELDS = (
 START, END = "<!-- runner-disk-usage:start -->", "<!-- runner-disk-usage:end -->"
 # Rows written before the runner column existed all came from one of these.
 LEGACY_RUNNERS = {"sdz/ember": "upenn"}
+# Short hostnames to chart under an earlier name. The UPenn machine's is
+# "storage", but its line was named "upenn" (its runner) before every runner
+# on a host shared one name, so its rows keep that name and one line.
+HOST_NAMES = {"storage": "upenn"}
 
 WIDTH, HEIGHT = 720, 318
 LEGEND_TOP = 270
@@ -171,6 +176,7 @@ def append_row(
     for old in rows:
         if not old.get("runner"):
             old["runner"] = legacy_runner(row=old, current=row)
+        old["runner"] = HOST_NAMES.get(old["runner"], old["runner"])
     rows.append(row)
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=FIELDS, lineterminator="\n")
@@ -387,7 +393,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    row = measure(work_dir=args.work, runner=args.runner)
+    row = measure(work_dir=args.work, runner=HOST_NAMES.get(args.runner, args.runner))
     text, rows = append_row(previous_csv(args.tracking), row=row)
     svg = render_svg(rows=rows, threshold=args.threshold)
     replace_branch(
