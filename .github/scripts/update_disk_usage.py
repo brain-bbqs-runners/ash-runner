@@ -19,6 +19,9 @@ Inside a GitHub Actions step it also sets the outputs `percent` (used, as a
 bare number) and `summary` (one line for notifications). Both describe this
 run's measurement, so alerts only ever look at the current runner.
 
+On ZFS the reading comes from `zfs list` rather than `df`, so data in child
+datasets and snapshots counts as used (see zfs_space).
+
     update_disk_usage.py TRACKING_DIR WORK_DIR [--threshold PERCENT] [--runner NAME]
 
 Standard library only, since it runs on the runner host's own python3.
@@ -32,6 +35,7 @@ import io
 import math
 import os
 import re
+import shutil
 import socket
 import subprocess
 from datetime import datetime, timezone
@@ -98,24 +102,109 @@ def human(n: int, /) -> str:
     return text
 
 
+def zfs_space(dataset: str, /) -> dict[str, int] | None:
+    """The dataset's space as ZFS counts it, or None without a usable `zfs`.
+
+    `df` on a ZFS mount reports only what that one dataset holds itself
+    (REFER): data in child datasets and in snapshots is left out, so moving
+    data into a child dataset reads as freed space. `zfs list` needs no root.
+    """
+    zfs = shutil.which("zfs") or next(
+        (path for path in ("/usr/sbin/zfs", "/sbin/zfs") if os.access(path, os.X_OK)),
+        None,
+    )
+    if zfs is None:
+        return None
+    props = (
+        "used",
+        "available",
+        "quota",
+        "usedbydataset",
+        "usedbychildren",
+        "usedbysnapshots",
+    )
+    result = subprocess.run(
+        [zfs, "list", "-Hp", "-o", ",".join(props), dataset],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    values = result.stdout.split()
+    if result.returncode != 0 or len(values) != len(props):
+        print(f"::notice::zfs list {dataset} failed: {result.stderr.strip()}")
+        return None
+    space = {
+        prop: int(value) if value.isdigit() else 0 for prop, value in zip(props, values)
+    }
+    return space
+
+
+def child_mounts(dataset: str, /) -> list[tuple[str, int, str]]:
+    """(source, used, mount) of every mounted dataset under *dataset*."""
+    output = subprocess.run(
+        ["df", "-B1", "--output=source,fstype,used,target"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    children = []
+    for line in output.strip().splitlines()[1:]:
+        parts = line.split(None, 3)
+        if len(parts) == 4 and parts[1] == "zfs" and parts[0].startswith(dataset + "/"):
+            children.append((parts[0], int(parts[2]), parts[3]))
+    return children
+
+
 def measure(*, work_dir: Path, runner: str) -> dict[str, str]:
     output = subprocess.run(
-        ["df", "-B1", "--output=source,size,used,avail,pcent,target", str(work_dir)],
+        [
+            "df",
+            "-B1",
+            "--output=source,fstype,size,used,avail,pcent,target",
+            str(work_dir),
+        ],
         capture_output=True,
         text=True,
         check=True,
     ).stdout
-    source, size, used, avail, percent, mount = (
-        output.strip().splitlines()[-1].split(None, 5)
+    source, fstype, size, used, avail, percent, mount = (
+        output.strip().splitlines()[-1].split(None, 6)
     )
+    if fstype == "zfs":
+        print(
+            f"df on {mount} ({source}): {human(int(used))} used, {human(int(avail))} free"
+        )
+        space = zfs_space(source)
+        if space is not None:
+            # USED counts the dataset, its children and its snapshots.
+            used, avail = space["used"], space["available"]
+            print(
+                f"zfs list {source}: {human(used)} used"
+                f" ({human(space['usedbydataset'])} in the dataset,"
+                f" {human(space['usedbychildren'])} in child datasets,"
+                f" {human(space['usedbysnapshots'])} in snapshots),"
+                f" {human(avail)} available, quota"
+                f" {human(space['quota']) if space['quota'] else 'none'}"
+            )
+        else:
+            # Without the zfs command, add what mounted child datasets hold.
+            children = child_mounts(source)
+            for child, child_used, child_mount in children:
+                print(
+                    f"child dataset {child} on {child_mount}: {human(child_used)} used"
+                )
+            used = int(used) + sum(child_used for _, child_used, _ in children)
+            avail = int(avail)
+        size = int(used) + int(avail)
+        percent = f"{math.ceil(100 * int(used) / size) if size else 0}"
     row = {
         "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "runner": runner,
         "filesystem": source,
         "mount": mount,
-        "size_bytes": size,
-        "used_bytes": used,
-        "avail_bytes": avail,
+        "size_bytes": str(size),
+        "used_bytes": str(used),
+        "avail_bytes": str(avail),
         "use_percent": percent.rstrip("%"),
     }
     return row
