@@ -155,6 +155,50 @@ def child_mounts(dataset: str, /) -> list[tuple[str, int, str]]:
     return children
 
 
+def log_filesystems() -> None:
+    """Print every real filesystem on the host to the job log, so a drive
+    that moves or is renamed can be found without logging in."""
+    zfs = shutil.which("zfs") or next(
+        (path for path in ("/usr/sbin/zfs", "/sbin/zfs") if os.access(path, os.X_OK)),
+        None,
+    )
+    commands = [
+        [
+            "df",
+            "-hT",
+            "-x",
+            "tmpfs",
+            "-x",
+            "devtmpfs",
+            "-x",
+            "overlay",
+            "-x",
+            "squashfs",
+        ],
+        [
+            "findmnt",
+            "-rn",
+            "-o",
+            "TARGET,SOURCE,FSTYPE",
+            "-t",
+            "zfs,xfs,ext4,nfs,nfs4,btrfs,lustre,gpfs",
+        ],
+    ]
+    if zfs is not None:
+        commands.append([zfs, "list", "-o", "name,used,avail,refer,quota,mountpoint"])
+    print("::group::Filesystems on this host")
+    for command in commands:
+        print(f"$ {' '.join(command)}")
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=False
+            )
+            print(result.stdout + result.stderr, end="")
+        except OSError as error:
+            print(error)
+    print("::endgroup::")
+
+
 def measure(*, work_dir: Path, runner: str) -> dict[str, str]:
     output = subprocess.run(
         [
@@ -482,6 +526,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    log_filesystems()
     row = measure(work_dir=args.work, runner=HOST_NAMES.get(args.runner, args.runner))
     text, rows = append_row(previous_csv(args.tracking), row=row)
     svg = render_svg(rows=rows, threshold=args.threshold)
